@@ -6,11 +6,12 @@ REPO=$(dirname "$HERE")
 PACK="$REPO/scripts/flexq-pack"
 FIXTURE="$REPO/evals/fixture/project"
 PASS=0; FAIL=0; N=0
-WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+WORK=$(mktemp -d) && [ -n "$WORK" ] && [ -d "$WORK" ] || { echo "cannot create a temp directory" >&2; exit 2; }
+trap 'rm -rf "$WORK"' EXIT
 export TMPDIR="$WORK/tmp"; mkdir -p "$TMPDIR"
 
 bare() { # $1 = directory name (optional) -> $P, the stand project as FlexQ leaves it, nothing prepared
-    N=$((N + 1)); P="$WORK/${1:-p$N}"; rm -rf "$P"; mkdir -p "$P"
+    N=$((N + 1)); P="$WORK/p$N/${1:-project}"; mkdir -p "$P"
     cp -R "$FIXTURE/." "$P/"; mv "$P/_flexq" "$P/.flexq"; mv "$P/.flexq/_gitignore" "$P/.flexq/.gitignore"
 }
 
@@ -58,87 +59,132 @@ bare; mv "$P/.flexq" "$P/.FlexQ"; expect "find: keeps the folder's spelling" 0 "
 # --- a run and its record
 bare; expect "begin: needs the task" 2 "usage" "$PACK" begin "$P"
 bare; expect "begin: prints a run id and the folder" 0 "^RUN [0-9a-f]{12}" "$PACK" begin prepare "$P"
-fresh; expect "check: valid pack passes" 0 "^PASSED$" "$PACK" check "$RUN" "$P"
+fresh; expect "check: valid pack passes" 0 "^PASSED$" "$PACK" check "$RUN"
 fresh; expect "check: an unknown run id fails" 1 "no record of run" "$PACK" check 0123456789ab "$P"
-fresh; FIRST=$RUN; bare; "$PACK" begin prepare "$P" >/dev/null; pack
-expect "check: a run recorded for another project fails" 1 "another project" "$PACK" check "$FIRST" "$P"
+fresh; expect "check: finds the run's project from any directory" 0 "^PASSED$" sh -c 'cd "$1" && "$2" check "$3"' sh "$WORK" "$PACK" "$RUN"
 fresh; expect "check: --files-only says the protected files were not checked" 0 "PASSED \(files only\)" "$PACK" check --files-only "$P"
 fresh; echo "edited" >>"$P/.flexq/context/brief.md"; SECOND=$("$PACK" begin prepare "$P" | awk '$1 == "RUN" { print $2 }')
-expect "check: a later begin does not launder an earlier run's change" 1 "PROTECTED context/brief.md" "$PACK" check "$RUN" "$P"
+expect "check: a later begin does not launder an earlier run's change" 1 "PROTECTED context/brief.md" "$PACK" check "$RUN"
 
 # --- the facts file
-fresh; rm "$P/.flexq/context/00-facts.md"; expect "check: missing facts file" 1 "00-facts.md is missing" "$PACK" check "$RUN" "$P"
+fresh; rm "$P/.flexq/context/00-facts.md"; expect "check: missing facts file" 1 "00-facts.md is missing" "$PACK" check "$RUN"
 fresh; awk 'BEGIN{for(i=0;i<400;i++) print "- Filler fact number " i " stays the same (docs/status.md)"}' >>"$P/.flexq/context/00-facts.md"
-expect "check: facts over 12 KB" 1 "over the 12288 limit" "$PACK" check "$RUN" "$P"
+expect "check: facts over 12 KB" 1 "over the 12288 limit" "$PACK" check "$RUN"
 fresh; echo "- Batch size limit: 5,000 rows" >>"$P/.flexq/context/00-facts.md"
-expect "check: list item without a source" 1 "do not end with a source.*lines 9" "$PACK" check "$RUN" "$P"
+expect "check: list item without a source" 1 "do not end with a source.*lines 9" "$PACK" check "$RUN"
 fresh; echo "Retry limit is 7" >>"$P/.flexq/context/00-facts.md"
-expect "check: plain line without a source" 1 "do not end with a source.*lines 9" "$PACK" check "$RUN" "$P"
+expect "check: plain line without a source" 1 "do not end with a source.*lines 9" "$PACK" check "$RUN"
+fresh; echo "#347 is blocked on the audit" >>"$P/.flexq/context/00-facts.md"
+expect "check: a line starting with # and no space is a fact, not a heading" 1 "do not end with a source.*lines 9" "$PACK" check "$RUN"
+fresh; echo "- Limit is 7 (io)" >>"$P/.flexq/context/00-facts.md"
+expect "check: a two-letter source is a source" 0 "^PASSED$" "$PACK" check "$RUN"
+fresh; printf '~~~\nsample line one\nsample line two\n~~~\n' >>"$P/.flexq/context/00-facts.md"
+expect "check: a block fenced with tildes is not facts" 0 "^PASSED$" "$PACK" check "$RUN"
 fresh; echo "- Retry limit is 7 ()" >>"$P/.flexq/context/00-facts.md"
-expect "check: empty parentheses are not a source" 1 "do not end with a source.*lines 9" "$PACK" check "$RUN" "$P"
+expect "check: empty parentheses are not a source" 1 "do not end with a source.*lines 9" "$PACK" check "$RUN"
 fresh; echo '- Owner of ingest: Maya Chen (README.md, Team (line 5))' >>"$P/.flexq/context/00-facts.md"
-expect "check: a source with nested parentheses passes" 0 "^PASSED$" "$PACK" check "$RUN" "$P"
+expect "check: a source with nested parentheses passes" 0 "^PASSED$" "$PACK" check "$RUN"
 fresh; printf '%s\n' '{"facts":["EU launch 2027-01-19"]}' >"$P/.flexq/context/00-facts.md"
-expect "check: a JSON blob is not a facts file" 1 "do not end with a source" "$PACK" check "$RUN" "$P"
+expect "check: a JSON blob is not a facts file" 1 "do not end with a source" "$PACK" check "$RUN"
 fresh; printf '```\n- not a fact, a code sample\n```\n' >>"$P/.flexq/context/00-facts.md"
-expect "check: lines inside a code fence are not facts" 0 "^PASSED$" "$PACK" check "$RUN" "$P"
+expect "check: lines inside a code fence are not facts" 0 "^PASSED$" "$PACK" check "$RUN"
 fresh; echo "- Deploy key: ghp_0123456789abcdefghijklmnopqrstuvwxyz (ops notes)" >>"$P/.flexq/context/00-facts.md"
-expect "check: a credential in the facts" 1 "possible credential in: context/00-facts.md" "$PACK" check "$RUN" "$P"
+expect "check: a credential in the facts" 1 "possible credential in: context/00-facts.md" "$PACK" check "$RUN"
 fresh "alpha|beta & co"; echo "- Deploy key: ghp_0123456789abcdefghijklmnopqrstuvwxyz (ops notes)" >>"$P/.flexq/context/00-facts.md"
-expect "check: a credential is found under a path with | and spaces" 1 "possible credential in: context/00-facts.md" "$PACK" check "$RUN" "$P"
+expect "check: a credential is found under a path with | and spaces" 1 "possible credential in: context/00-facts.md" "$PACK" check "$RUN"
 
 # --- the brief
-fresh; rm "$P/.flexq/context/10-project-brief.md"; expect "check: prepare without the project brief" 1 "10-project-brief.md is missing" "$PACK" check "$RUN" "$P"
+fresh; rm "$P/.flexq/context/10-project-brief.md"; expect "check: prepare without the project brief" 1 "10-project-brief.md is missing" "$PACK" check "$RUN"
 fresh; printf '# x\n\nNo questions section.\n' >"$P/.flexq/context/10-project-brief.md"
-expect "check: brief without Open questions" 1 'no "Open questions" heading' "$PACK" check "$RUN" "$P"
+expect "check: brief without Open questions" 1 'no "Open questions" heading' "$PACK" check "$RUN"
 fresh; awk 'BEGIN{for(i=0;i<200;i++) print "Some orientation text that goes on."}' >>"$P/.flexq/context/10-project-brief.md"
-expect "check: brief over 3 KB" 1 "over the 3072 limit" "$PACK" check "$RUN" "$P"
-bare; RUN=$("$PACK" begin debrief "$P" | awk '$1 == "RUN" { print $2 }'); pack; rm "$P/.flexq/context/10-project-brief.md"
-expect "check: a debrief does not need the project brief" 0 "^PASSED$" "$PACK" check "$RUN" "$P"
+expect "check: brief over 3 KB" 1 "over the 3072 limit" "$PACK" check "$RUN"
+fresh; printf '# x\n\nOpen questions\n--------------\n\n- one\n' >"$P/.flexq/context/10-project-brief.md"
+expect "check: an underlined Open questions heading counts" 0 "^PASSED$" "$PACK" check "$RUN"
+fresh; printf '# x\n\n```\n## Open questions\n```\n' >"$P/.flexq/context/10-project-brief.md"
+expect "check: Open questions inside a code block is not the heading" 1 'no "Open questions" heading' "$PACK" check "$RUN"
+
+# --- a debrief
+MID=flexq-2026-12-01_150000-ab12cd
+debrief() { bare; RUN=$("$PACK" begin debrief "$P" | awk '$1 == "RUN" { print $2 }'); pack; rm "$P/.flexq/context/10-project-brief.md"; }
+notes() { printf '# Meeting notes\n\n## %s\n\n- Launch moves to February second if the audit slips (turns 3-4)\n' "$MID" >"$P/.flexq/context/20-meeting-notes.md"; }
+debrief; notes; expect "check: a debrief with notes passes without the project brief" 0 "^PASSED$" "$PACK" check "$RUN" "$MID"
+debrief; notes; expect "check: a debrief must name its meeting" 1 "names its meeting" "$PACK" check "$RUN"
+debrief; notes; expect "check: a debrief of a call that is not in the archive" 1 "not a call of this project" "$PACK" check "$RUN" flexq-2026-11-11_111111-zzzzzz
+debrief; expect "check: a debrief without meeting notes" 1 "20-meeting-notes.md is missing" "$PACK" check "$RUN" "$MID"
+debrief; echo "Notes about some other call" >"$P/.flexq/context/20-meeting-notes.md"
+expect "check: notes that do not mention the meeting" 1 "does not mention $MID" "$PACK" check "$RUN" "$MID"
+debrief; printf '## %s\n\n- Launch moves to February second\n' "$MID" >"$P/.flexq/context/20-meeting-notes.md"
+expect "check: notes without a turn citation" 1 "cites no transcript turn" "$PACK" check "$RUN" "$MID"
 
 # --- protected files
 fresh; echo "edited" >>"$P/.flexq/context/brief.md"
-expect "check: the user's brief changed" 1 "PROTECTED context/brief.md" "$PACK" check "$RUN" "$P"
+expect "check: the user's brief changed" 1 "PROTECTED context/brief.md" "$PACK" check "$RUN"
 fresh; echo "edited" >>"$P/.flexq/context/brief.md"
-expect "check: a changed protected file says who may have changed it" 1 "Undo it only if you made the change" "$PACK" check "$RUN" "$P"
+expect "check: a changed protected file says who may have changed it" 1 "the user or FlexQ does during the run" "$PACK" check "$RUN"
 fresh; rm "$P/.flexq/context/brief.md"
-expect "check: the user's brief deleted" 1 "PROTECTED context/brief.md" "$PACK" check "$RUN" "$P"
+expect "check: the user's brief deleted" 1 "PROTECTED context/brief.md" "$PACK" check "$RUN"
 fresh; echo "x" >>"$P/.flexq/meetings/index.md"
-expect "check: a generated meeting file changed" 1 "PROTECTED meetings/" "$PACK" check "$RUN" "$P"
+expect "check: a generated meeting file changed" 1 "PROTECTED meetings/" "$PACK" check "$RUN"
 fresh; echo "x" >"$P/.flexq/meetings/extra.md"
-expect "check: a file added under meetings/" 1 "PROTECTED meetings/" "$PACK" check "$RUN" "$P"
+expect "check: a file added under meetings/" 1 "PROTECTED meetings/" "$PACK" check "$RUN"
 bare; printf 'one\n' >"$P/.flexq/meetings/two
 lines.md"; RUN=$("$PACK" begin prepare "$P" | awk '$1 == "RUN" { print $2 }'); pack; printf 'changed\n' >"$P/.flexq/meetings/two
 lines.md"
-expect "check: a meeting file with a newline in its name is still hashed" 1 "PROTECTED meetings/" "$PACK" check "$RUN" "$P"
+expect "check: a meeting file with a newline in its name is still hashed" 1 "PROTECTED meetings/" "$PACK" check "$RUN"
 fresh; echo "x" >>"$P/.flexq/README.md"
-expect "check: FlexQ's README changed" 1 "PROTECTED README.md" "$PACK" check "$RUN" "$P"
+expect "check: FlexQ's README changed" 1 "PROTECTED README.md" "$PACK" check "$RUN"
 fresh; rm "$P/.flexq/.gitignore"
-expect "check: the folder's .gitignore removed" 1 "PROTECTED .gitignore" "$PACK" check "$RUN" "$P"
+expect "check: the folder's .gitignore removed" 1 "PROTECTED .gitignore" "$PACK" check "$RUN"
 fresh; echo '{"schemaVersion":1,"projectId":"other"}' >"$P/.flexq/project.json"
-expect "check: project.json rewritten" 1 "PROTECTED project.json" "$PACK" check "$RUN" "$P"
+expect "check: project.json rewritten" 1 "PROTECTED project.json" "$PACK" check "$RUN"
+
+fresh; rm "$P/.flexq/project.json"
+expect "check: project.json deleted during the run is a protected change, not a missing project" 1 "PROTECTED project.json" "$PACK" check "$RUN"
+bare; chmod 000 "$P/.flexq/meetings/index.md"
+if [ "$(id -u)" -ne 0 ]; then expect "begin: an unreadable meeting file stops the run" 2 "cannot read every file" "$PACK" begin prepare "$P"; fi
+chmod 644 "$P/.flexq/meetings/index.md"
+if command -v git >/dev/null 2>&1; then
+    repo() { bare; (cd "$P" && git init -q && git add README.md docs src && git -c user.name=t -c user.email=t@example.com commit -qm docs) >/dev/null 2>&1; }
+    repo; RUN=$("$PACK" begin prepare "$P" | awk '$1 == "RUN" { print $2 }'); pack; echo "- EU launch: 2027-02-02." >>"$P/docs/status.md"
+    expect "check: a prepare that edited a tracked document" 1 "PROTECTED files outside .flexq changed.*docs/status.md" "$PACK" check "$RUN"
+    repo; RUN=$("$PACK" begin prepare "$P" | awk '$1 == "RUN" { print $2 }'); pack; echo "scratch" >"$P/notes.txt"
+    expect "check: a prepare that created a file outside the folder" 1 "PROTECTED files outside .flexq changed.*notes.txt" "$PACK" check "$RUN"
+    repo; echo "local edit" >>"$P/docs/status.md"; RUN=$("$PACK" begin prepare "$P" | awk '$1 == "RUN" { print $2 }'); pack
+    expect "check: the user's own uncommitted edits from before the run are fine" 0 "^PASSED$" "$PACK" check "$RUN"
+    repo; echo "local edit" >>"$P/docs/status.md"; RUN=$("$PACK" begin prepare "$P" | awk '$1 == "RUN" { print $2 }'); pack; echo "more" >>"$P/docs/status.md"
+    expect "check: an already modified document modified again" 1 "PROTECTED files outside .flexq changed" "$PACK" check "$RUN"
+    repo; RUN=$("$PACK" begin debrief "$P" | awk '$1 == "RUN" { print $2 }'); pack; notes; echo "- approved change" >>"$P/docs/status.md"
+    expect "check: a debrief may change documents the user approved" 0 "^PASSED$" "$PACK" check "$RUN" "$MID"
+fi
 
 # --- unsafe projects
+bare; mkdir -p "$P/.flexq/proposals"; ln -s ../../docs/status.md "$P/.flexq/proposals/$MID.diff"
+expect "begin: a proposal file is a symbolic link" 4 "proposals/$MID.diff is a symbolic link" "$PACK" begin debrief "$P"
+bare; ln -s ../../docs/status.md "$P/.flexq/context/.hidden.md"
+expect "begin: a hidden link in context/" 4 "symbolic link" "$PACK" begin prepare "$P"
 bare; mv "$P/.flexq/context" "$P/ctx-real"; ln -s ../ctx-real "$P/.flexq/context"
 expect "begin: context/ is a symbolic link" 4 "symbolic link" "$PACK" begin prepare "$P"
 bare; ln -s ../../docs/status.md "$P/.flexq/context/00-facts.md"
 expect "begin: a context file is a symbolic link" 4 "context/00-facts.md is a symbolic link" "$PACK" begin prepare "$P"
 fresh; rm "$P/.flexq/context/00-facts.md"; ln -s ../../docs/status.md "$P/.flexq/context/00-facts.md"
-expect "check: a context file became a symbolic link" 4 "symbolic link" "$PACK" check "$RUN" "$P"
+expect "check: a context file became a symbolic link" 4 "symbolic link" "$PACK" check "$RUN"
 if command -v git >/dev/null 2>&1; then
     bare; (cd "$P" && git init -q && git add -f .flexq/README.md && git -c user.name=t -c user.email=t@example.com commit -qm planted) >/dev/null 2>&1
     expect "begin: a FlexQ folder committed to the repository is refused" 4 "committed to this repository" "$PACK" begin prepare "$P"
+    expect "status: a committed FlexQ folder is refused" 4 "committed to this repository" "$PACK" status "$P"
+    expect "hook: silent in a committed FlexQ folder" 0 EMPTY "$PACK" hook "$P"
     bare; (cd "$P" && git init -q && git add README.md && git -c user.name=t -c user.email=t@example.com commit -qm docs) >/dev/null 2>&1
     expect "begin: an ignored FlexQ folder in a repository is fine" 0 "^RUN " "$PACK" begin prepare "$P"
 fi
 
 # --- session notes
 fresh; echo "- Tolerance goes to 1 cent (Claude Code session, 2026-12-03, said by the user)" >"$P/.flexq/context/15-session-notes.md"
-expect "check: session notes with a session source pass" 0 "^PASSED$" "$PACK" check "$RUN" "$P"
+expect "check: session notes with a session source pass" 0 "^PASSED$" "$PACK" check "$RUN"
 fresh; echo "- Tolerance goes to 1 cent" >"$P/.flexq/context/15-session-notes.md"
-expect "check: session note without its source" 1 "15-session-notes.md: every line" "$PACK" check "$RUN" "$P"
+expect "check: session note without its source" 1 "15-session-notes.md: every line" "$PACK" check "$RUN"
 fresh; echo "- Tolerance: 1 cent (Claude Code session, 2026-12-03, said by the user)" >>"$P/.flexq/context/00-facts.md"
-expect "check: a conversation-only fact in the facts file" 1 "belong in 15-session-notes.md" "$PACK" check "$RUN" "$P"
+expect "check: a conversation-only fact in the facts file" 1 "belong in 15-session-notes.md" "$PACK" check "$RUN"
 
 # --- status and the session start line
 fresh; expect "status: lists the call without notes" 0 "Calls without notes \(1\)" "$PACK" status "$P"

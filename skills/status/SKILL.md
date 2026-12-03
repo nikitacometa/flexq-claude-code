@@ -10,7 +10,8 @@ Run:
 "${CLAUDE_PLUGIN_ROOT}/scripts/flexq-pack" status
 ```
 
-Exit code 3 means this directory is not a FlexQ project: give the user the two lines it printed and stop.
+Exit code 3 means this directory is not a FlexQ project, exit code 4 that its FlexQ folder is not safe to use:
+give the user what it printed and stop.
 
 Otherwise answer in at most four lines, in the user's language: how old the facts are, how many documents
 changed since (name up to three), how many calls have no notes. End with the one command that fits:

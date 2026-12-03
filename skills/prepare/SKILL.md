@@ -50,6 +50,9 @@ general.
 
 Do every step of PREPARE from the README. In addition:
 
+- **Keep the facts file checkable.** In `00-facts.md` a heading is `#` marks followed by a space, a code sample
+  goes in a fenced block, and every other line is one fact ending with its source in parentheses. No tables, no
+  wrapped lines, no closing notes without a source.
 - **Order by the call.** In `00-facts.md` put the headings that answer the call's questions first. The model
   that reads this file during the call favors what comes first.
 - **Say what the documents do not say.** List the questions this call is likely to raise that no source
@@ -76,11 +79,13 @@ Run:
 
 Fix every `ERROR` in the files you wrote and run it again until it prints `PASSED`.
 
-An `ERROR PROTECTED ...` line names a file that is not yours and is no longer what it was when you began. If
-you changed it, put back exactly what was there. If you did not, the user or FlexQ did (a new goal typed in
-FlexQ, a call archived meanwhile): leave it alone, finish your own files, and tell the user which file changed
-and that the check could not pass for that reason. Never run `begin` again to get a pass, and never report
-`PASSED` unless the script printed it.
+An `ERROR PROTECTED ...` line names something that is not yours and is no longer what it was when you began:
+the user's brief, FlexQ's own files, or files of the project outside the FlexQ folder. Undo a change only if
+you made it and the file still holds exactly what you wrote. In every other case (the user typed a new goal
+in FlexQ, a call was archived meanwhile, the user is editing their code, or the file changed again after your
+edit) leave the file as it is, finish your own files, and tell the user which file changed and that the check
+did not pass for that reason. Never run `begin` again to get a pass, and never report `PASSED` unless the
+script printed it.
 
 ## 6. Report
 

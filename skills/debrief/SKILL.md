@@ -51,6 +51,8 @@ Use only this project's archive: do not pull other calls from anywhere else.
 Do steps 1 to 3 of DEBRIEF from the README: write `.flexq/context/20-meeting-notes.md` and refresh
 `.flexq/context/00-facts.md`. Rules that matter most here:
 
+- Cite the transcript as `turn 3` or `turns 5-6` next to each decision, task and open question, under a heading
+  that holds the meeting id.
 - "You" and "Them" are audio channels, not named people. Name a speaker only when the transcript does.
 - A decision said in the call that differs from a document: keep both lines, each with its source, and say
   which is newer. Do not rewrite the document's line.
@@ -60,7 +62,7 @@ Do steps 1 to 3 of DEBRIEF from the README: write `.flexq/context/20-meeting-not
 ## 5. Propose the document changes, then apply only what is approved
 
 Prepare the changes to the project's own tracked documents (status, roadmap, changelog, decision records, task
-list) as one unified diff. Save it as `.flexq/proposals/<meeting id>.diff` and show it to the user.
+list) as one unified diff. Save it as a new file `.flexq/proposals/<meeting id>.diff` and show it to the user.
 
 - The user is here: ask which parts to apply, apply exactly those, and do not stage or commit unless asked.
 - Nobody can answer: leave the diff saved and say it waits for approval. Change no tracked file.
@@ -70,11 +72,12 @@ list) as one unified diff. Save it as `.flexq/proposals/<meeting id>.diff` and s
 Run:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/flexq-pack" check <the run id from step 1>
+"${CLAUDE_PLUGIN_ROOT}/scripts/flexq-pack" check <the run id from step 1> <the meeting id>
 ```
 
 Fix every `ERROR` in the files you wrote until it prints `PASSED`. An `ERROR PROTECTED ...` line names a file
-that is not yours: put it back only if you changed it; if the user or FlexQ changed it during the run (a new
-call archived, a goal edited), leave it and tell the user which file changed. Never run `begin` again to get a
-pass. Then tell the user: the decisions and tasks with who and when, the facts that changed, what was applied and
+that is not yours: undo the change only if you made it and the file still holds exactly what you wrote; in
+every other case (a new call archived, a goal edited in FlexQ, the file changed again after your edit) leave it
+and tell the user which file changed. Never run `begin` again to get a pass, and never report `PASSED` unless
+the script printed it. Then tell the user: the decisions and tasks with who and when, the facts that changed, what was applied and
 what waits in the diff, and what is still open.

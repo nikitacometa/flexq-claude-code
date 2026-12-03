@@ -45,8 +45,9 @@ The rules for these files live in `.flexq/README.md`, which FlexQ writes. The sk
 plugin follows the contract of the FlexQ version you have installed.
 
 Before the agent reports, it runs a check (`scripts/flexq-pack`): the facts file is under 12 KB, every line of
-it ends with a source, nothing that looks like a credential was written, and your brief, the meeting archive
-and FlexQ's own files are byte-for-byte what they were when the run began. If one of them changed and the agent
+it ends with a source, nothing that looks like a credential was written, a debrief has notes with turn
+citations for its call, and your brief, the meeting archive and FlexQ's own files are byte-for-byte what they
+were when the run began. A prepare also has to leave the rest of your repository as Git saw it at the start. If one of them changed and the agent
 did not change it (you typed a new goal in FlexQ meanwhile), it tells you instead of undoing your edit.
 
 The plugin refuses a `.flexq` folder that is committed to the repository: FlexQ never tracks its folder, so one

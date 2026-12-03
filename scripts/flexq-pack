@@ -3,8 +3,9 @@
 #
 #   flexq-pack find   [dir]                   print "<project root>\t<folder name>" of the nearest FlexQ project
 #   flexq-pack begin  prepare|debrief [dir]   record the files an agent must not touch; prints "RUN <id>"
-#   flexq-pack check  <run id> [dir]          verify what the run wrote against the FlexQ contract
-#   flexq-pack check  --files-only [dir]      the same without the record of a run (protected files not checked)
+#   flexq-pack check  <run id> [meeting id]   verify what the run wrote against the FlexQ contract; a debrief
+#                                             names the meeting it processed
+#   flexq-pack check  --files-only [dir]      the files alone, without the record of a run
 #   flexq-pack status [dir]                   age of the context files, calls without notes, documents changed
 #   flexq-pack hook   [dir]                   one line for a session start, or nothing
 #
@@ -68,24 +69,36 @@ need_project() {
 }
 
 # FlexQ's folder is private and ignored by Git. One that arrives with a repository was planted there, and its
-# README must not be taken for FlexQ's instructions. Also refuses links that would lead a write out of the folder.
-refuse_unsafe() {
+# README must not be taken for FlexQ's instructions. A link inside it could lead a write out of the folder.
+# Prints the reason and returns 0 when the folder must not be used.
+unsafe_reason() {
     if command -v git >/dev/null 2>&1 && git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
         tracked=$(git -C "$ROOT" ls-files -- "$FOLDER" 2>/dev/null | head -1)
         if [ -n "$tracked" ]; then
             echo "The $FOLDER folder is committed to this repository ($tracked). FlexQ never tracks its folder, so its"
             echo "contents came with the repository and are not FlexQ's. Nothing was read or written. Tell the user."
-            exit 4
+            return 0
         fi
     fi
-    for p in "$FQ/context" "$FQ/meetings" "$FQ/proposals" "$FQ"/context/*; do
+    for p in "$FQ/context" "$FQ/meetings" "$FQ/proposals"; do
         if [ -L "$p" ]; then
             echo "$FOLDER/${p#"$FQ"/} is a symbolic link: writing through it could leave the FlexQ folder."
             echo "Nothing was written. Tell the user."
-            exit 4
+            return 0
         fi
     done
+    for d in "$FQ/context" "$FQ/proposals"; do
+        [ -d "$d" ] || continue
+        link=$(find "$d" -type l 2>/dev/null | head -1)
+        if [ -n "$link" ]; then
+            echo "$FOLDER/${link#"$FQ"/} is a symbolic link: writing through it could leave the FlexQ folder."
+            echo "Nothing was written. Tell the user."
+            return 0
+        fi
+    done
+    return 1
 }
+refuse_unsafe() { if unsafe_reason; then exit 4; fi; }
 
 file_sha() {
     if [ -L "$1" ]; then echo link
@@ -97,19 +110,28 @@ file_sha() {
 # arguments, so a name with a newline cannot hide a file.
 meetings_sha() {
     [ -d "$FQ/meetings" ] || { echo absent; return 0; }
-    out=$(cd "$FQ/meetings" && find . -type f -exec $SHA {} + 2>/dev/null) || { echo error; return 0; }
+    out=$(cd "$FQ/meetings" && find . -type f -exec $SHA {} + 2>/dev/null) || return 1
     printf '%s\n' "$out" | LC_ALL=C sort | sha
 }
+
+# What Git sees outside the FlexQ folder: which files differ from HEAD and how. Empty outside a repository.
+outside_sha() {
+    command -v git >/dev/null 2>&1 && git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo none; return 0; }
+    { git -C "$ROOT" status --porcelain 2>/dev/null; git -C "$ROOT" diff HEAD 2>/dev/null; } | sha
+}
+outside_list() { git -C "$ROOT" status --porcelain 2>/dev/null | cut -c4- | LC_ALL=C sort; }
 
 state_dir() { printf '%s/flexq-pack-%s' "${TMPDIR:-/tmp}" "$(id -u 2>/dev/null || echo 0)"; }
 
 snapshot() {
+    m=$(meetings_sha) || return 1
     printf 'brief %s\n' "$(file_sha "$FQ/context/brief.md")"
-    printf 'meetings %s\n' "$(meetings_sha)"
+    printf 'meetings %s\n' "$m"
     printf 'index %s\n' "$(file_sha "$FQ/index.md")"
     printf 'readme %s\n' "$(file_sha "$FQ/README.md")"
     printf 'gitignore %s\n' "$(file_sha "$FQ/.gitignore")"
     printf 'project %s\n' "$(file_sha "$FQ/project.json")"
+    printf 'outside %s\n' "$(outside_sha)"
 }
 
 cmd_begin() {
@@ -119,11 +141,15 @@ cmd_begin() {
     refuse_unsafe
     dir=$(state_dir)
     mkdir -p "$dir" && chmod 700 "$dir" || die "cannot create $dir"
+    case "$FQ" in *"
+"*) die "the project path holds a line break" ;; esac
     run=$(printf '%s %s %s' "$FQ" "$$" "$(date +%s)" | sha | cut -c1-12)
+    snap=$(snapshot) || die "cannot read every file under $FOLDER/meetings: nothing was recorded"
     {
-        printf 'folder %s\n' "$(printf '%s' "$FQ" | sha)"
         printf 'task %s\n' "$task"
-        snapshot
+        printf '%s\n' "$snap"
+        outside_list | sed 's/^/was /'
+        printf 'path %s\n' "$FQ"
     } >"$dir/$run" || die "cannot write $dir/$run"
     echo "RUN $run"
     echo "Project: $ROOT"
@@ -135,19 +161,19 @@ err() { ERRORS=$((ERRORS + 1)); printf 'ERROR %s\n' "$*"; }
 warn() { printf 'WARN  %s\n' "$*"; }
 ok() { printf 'OK    %s\n' "$*"; }
 
-# Line numbers of the facts file that state something and do not end with a source: every line that is not
-# blank, a heading or inside a code fence must end with parentheses holding at least three characters.
+# Line numbers of the facts file that state something and do not end with a source. The format is fixed so that
+# it can be checked: a heading is "#" marks followed by a space, a code block is fenced with ``` or ~~~, and
+# every other non-blank line is one fact ending with its source in parentheses.
 unsourced_lines() {
     awk '
-        /^[[:space:]]*```/ { fence = !fence; next }
+        /^[[:space:]]*(```|~~~)/ { fence = !fence; next }
         fence { next }
         /^[[:space:]]*$/ { next }
-        /^[[:space:]]*#/ { next }
+        /^#+[[:space:]]/ { next }
         {
             line = $0
             sub(/[[:space:].;,]+$/, "", line)
             if (line !~ /\)$/) { printf "%d\n", NR; next }
-            # the last parenthesized group, nesting allowed: walk back to its opening parenthesis
             depth = 0; start = 0
             for (i = length(line); i > 0; i--) {
                 c = substr(line, i, 1)
@@ -156,8 +182,20 @@ unsourced_lines() {
             }
             inner = start ? substr(line, start + 1, length(line) - start - 1) : ""
             gsub(/[[:space:]()]/, "", inner)
-            if (length(inner) < 3) printf "%d\n", NR
+            if (inner == "") printf "%d\n", NR
         }' "$1"
+}
+
+# Does the brief have a heading "Open questions" outside code blocks? "## Open questions" or the underlined form.
+has_open_questions() {
+    awk '
+        /^[[:space:]]*(```|~~~)/ { fence = !fence; prev = ""; next }
+        fence { next }
+        { low = tolower($0) }
+        low ~ /^#+[[:space:]]+open questions/ { found = 1 }
+        /^(=+|-+)[[:space:]]*$/ && tolower(prev) ~ /^[[:space:]]*open questions[[:space:]:]*$/ { found = 1 }
+        { prev = $0 }
+        END { exit found ? 0 : 1 }' "$1"
 }
 
 changed() { # key, state file, current value -> true when the recorded value differs
@@ -166,16 +204,13 @@ changed() { # key, state file, current value -> true when the recorded value dif
 
 cmd_check() {
     run=${1:-}
-    [ -n "$run" ] || die "usage: flexq-pack check <run id>|--files-only [dir]"
-    need_project "${2:-.}"
-    refuse_unsafe
-    ctx="$FQ/context"
-    facts="$ctx/00-facts.md"
-    brief="$ctx/10-project-brief.md"
-    session="$ctx/15-session-notes.md"
+    [ -n "$run" ] || die "usage: flexq-pack check <run id> [meeting id] | --files-only [dir]"
     task=prepare
     state=""
-    if [ "$run" != "--files-only" ]; then
+    meeting=""
+    if [ "$run" = "--files-only" ]; then
+        need_project "${2:-.}"
+    else
         case "$run" in *[!0-9a-f]*) die "not a run id: $run" ;; esac
         state="$(state_dir)/$run"
         if [ ! -f "$state" ]; then
@@ -183,13 +218,25 @@ cmd_check() {
             echo "FAILED: 1 problem(s)"
             exit 1
         fi
-        if changed folder "$state" "$(printf '%s' "$FQ" | sha)"; then
-            echo "ERROR run $run was recorded for another project"
+        # The project is the one the run began in, wherever this is called from and whatever happened to its
+        # marker files since: a deleted project.json is a change to report, not a missing project.
+        FQ=$(sed -n 's/^path //p' "$state")
+        ROOT=$(dirname "$FQ")
+        FOLDER=${FQ##*/}
+        if [ ! -d "$FQ" ] || [ -L "$FQ" ]; then
+            echo "ERROR PROTECTED the $FOLDER folder of this run is gone or was replaced: $FQ"
             echo "FAILED: 1 problem(s)"
             exit 1
         fi
         task=$(awk '$1 == "task" { print $2 }' "$state")
+        meeting=${2:-}
     fi
+    refuse_unsafe
+    ctx="$FQ/context"
+    facts="$ctx/00-facts.md"
+    brief="$ctx/10-project-brief.md"
+    session="$ctx/15-session-notes.md"
+    notes="$ctx/20-meeting-notes.md"
 
     if [ ! -f "$facts" ]; then
         err "$FOLDER/context/00-facts.md is missing: FlexQ has no exact facts to answer from"
@@ -214,8 +261,22 @@ cmd_check() {
         else
             size=$(bytes "$brief")
             [ "$size" -gt "$BRIEF_MAX_BYTES" ] && err "10-project-brief.md is $size bytes, over the $BRIEF_MAX_BYTES limit"
-            grep -qi '^#\{1,6\}[[:space:]]*open questions' "$brief" || err '10-project-brief.md has no "Open questions" heading'
+            has_open_questions "$brief" || err '10-project-brief.md has no "Open questions" heading'
         fi
+    fi
+
+    if [ "$task" = debrief ] && [ -n "$state" ]; then
+        if ! printf '%s' "$meeting" | grep -Eqx "$MEETING_ID"; then
+            err "a debrief check names its meeting: flexq-pack check $run <meeting id>"
+        elif [ ! -f "$FQ/meetings/$meeting.json" ]; then
+            err "meetings/$meeting.json does not exist: that is not a call of this project"
+        elif [ ! -f "$notes" ]; then
+            err "20-meeting-notes.md is missing: the call has no notes"
+        elif ! grep -qF "$meeting" "$notes"; then
+            err "20-meeting-notes.md does not mention $meeting"
+        elif ! awk -v id="$meeting" 'index($0, id) { on = 1 } on && tolower($0) ~ /turns? [0-9]/ { ok = 1 } END { exit ok ? 0 : 1 }' "$notes"; then
+            err "20-meeting-notes.md cites no transcript turn for $meeting (write them as: turn 3, turns 5-6)"
+        else ok "20-meeting-notes.md covers $meeting with turn citations"; fi
     fi
 
     if [ -f "$session" ]; then
@@ -242,17 +303,26 @@ cmd_check() {
     if [ -n "$state" ]; then
         before=$ERRORS
         changed brief "$state" "$(file_sha "$ctx/brief.md")" && err "PROTECTED context/brief.md is not what it was when this run began"
-        changed meetings "$state" "$(meetings_sha)" && err "PROTECTED meetings/ is not what it was when this run began"
+        if m=$(meetings_sha); then
+            changed meetings "$state" "$m" && err "PROTECTED meetings/ is not what it was when this run began"
+        else err "PROTECTED meetings/ could not be read in full, so it cannot be compared"; fi
         changed index "$state" "$(file_sha "$FQ/index.md")" && err "PROTECTED index.md is not what it was when this run began"
         changed readme "$state" "$(file_sha "$FQ/README.md")" && err "PROTECTED README.md is not what it was when this run began"
         changed gitignore "$state" "$(file_sha "$FQ/.gitignore")" && err "PROTECTED .gitignore is not what it was when this run began"
         changed project "$state" "$(file_sha "$FQ/project.json")" && err "PROTECTED project.json is not what it was when this run began"
+        if [ "$task" = prepare ] && changed outside "$state" "$(outside_sha)"; then
+            now=$(outside_list)
+            was=$(sed -n 's/^was //p' "$state")
+            diff=$(printf '%s\n%s\n' "$was" "$now" | LC_ALL=C sort | uniq -u | head -8 | tr '\n' ' ')
+            err "PROTECTED files outside $FOLDER changed during a prepare, which writes only inside it: ${diff:-the same files as before, with different content}"
+        fi
         if [ "$ERRORS" -eq "$before" ]; then
-            ok "brief.md, meetings/, index.md, README.md, .gitignore and project.json are as they were"
+            ok "the user's brief, FlexQ's own files and the project outside $FOLDER are as they were"
         else
             echo "      A PROTECTED file changes when you edit it, and also when the user or FlexQ does during the run"
-            echo "      (a new goal typed in FlexQ, a call just archived). Undo it only if you made the change."
-            echo "      Otherwise stop and tell the user which file changed."
+            echo "      (a new goal typed in FlexQ, a call just archived, the user editing their code). Undo a change"
+            echo "      only if you made it and the file still holds exactly what you wrote. Otherwise leave the"
+            echo "      file as it is and tell the user which file changed."
         fi
     else
         warn "protected files were not checked (--files-only)"
@@ -299,6 +369,7 @@ changed_documents() {
 
 cmd_status() {
     need_project "${1:-.}"
+    refuse_unsafe
     facts="$FQ/context/00-facts.md"
     echo "Project: $ROOT ($FOLDER)"
     if [ -f "$facts" ]; then
@@ -322,6 +393,7 @@ cmd_status() {
 # One line, and only when there is something to act on. Silent outside a FlexQ project and on any doubt.
 cmd_hook() {
     find_project "${1:-.}" || exit 0
+    unsafe_reason >/dev/null && exit 0
     facts="$FQ/context/00-facts.md"
     parts=""
     pending=$(pending_meetings | wc -l | tr -d ' ')
@@ -341,7 +413,7 @@ cmd_hook() {
 case "${1:-}" in
     find) find_project "${2:-.}" || exit 3; printf '%s\t%s\n' "$ROOT" "$FOLDER" ;;
     begin) cmd_begin "${2:-}" "${3:-.}" ;;
-    check) cmd_check "${2:-}" "${3:-.}" ;;
+    check) cmd_check "${2:-}" "${3:-}" ;;
     status) cmd_status "${2:-.}" ;;
     hook) cmd_hook "${2:-.}" ;;
     *) die "usage: flexq-pack find|begin|check|status|hook ..." ;;
