@@ -75,7 +75,8 @@ need_project() {
 # README must not be taken for FlexQ's instructions. A link inside it could lead a write out of the folder.
 # Prints the reason and returns 0 when the folder must not be used.
 unsafe_reason() {
-    if command -v git >/dev/null 2>&1 && git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    git_kind; kind=$?
+    if [ "$kind" -eq 0 ]; then
         tracked=$(git -C "$ROOT" ls-files -- "$FOLDER" 2>/dev/null | head -1)
         if [ -n "$tracked" ]; then
             echo "The $FOLDER folder is committed to this repository ($tracked). FlexQ never tracks its folder, so its"
@@ -105,7 +106,7 @@ refuse_unsafe() { if unsafe_reason; then exit 4; fi; }
 
 file_sha() {
     if [ -L "$1" ]; then echo link
-    elif [ -f "$1" ]; then sha <"$1" || echo error
+    elif [ -f "$1" ]; then h=$($SHA <"$1" 2>/dev/null) || return 1; echo "${h%% *}"
     else echo absent; fi
 }
 
@@ -115,12 +116,23 @@ file_sha() {
 inside_files() {
     (cd "$FQ" && FLEXQ_SHA=$SHA find . \( -path ./context -o -path ./proposals \) -prune -o \( -type f -o -type l \) \
         -exec sh -c 'for f; do
-            if [ -L "$f" ]; then printf "link %s -> " "$f"; readlink "$f"
+            if [ -L "$f" ]; then h=$(readlink "$f" | $FLEXQ_SHA); printf "link:%s %s\n" "${h%% *}" "$f"
             else h=$($FLEXQ_SHA <"$f") || exit 1; printf "%s %s\n" "${h%% *}" "$f"; fi
         done' sh {} + 2>/dev/null) || return 1
 }
 
-in_git() { command -v git >/dev/null 2>&1 && git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; }
+# Is the project inside a Git repository? 0 yes, 1 no, 2 Git is there but refuses to read it (a sandbox, an
+# ownership check, a broken config). The third case is told apart from "no" so that it is reported: the run goes
+# on, and says that nothing outside the folder could be compared. GIT_SAYS holds what Git printed.
+GIT_SAYS=""
+git_kind() {
+    command -v git >/dev/null 2>&1 || return 1
+    GIT_SAYS=$(git -C "$ROOT" rev-parse --is-inside-work-tree 2>&1) && return 0
+    case "$GIT_SAYS" in *"ot a git repository"*) return 1 ;; esac
+    GIT_SAYS=$(printf '%s' "$GIT_SAYS" | head -1 | cut -c1-160)
+    return 2
+}
+in_git() { git_kind; }
 
 # Everything Git can tell about the project outside the FlexQ folder, as one hash: the committed tree of the
 # project's own folder, the working tree against the index, the index against the last commit, and the bytes of
@@ -128,7 +140,9 @@ in_git() { command -v git >/dev/null 2>&1 && git -C "$ROOT" rev-parse --is-insid
 # project that is a subfolder of a repository, odd file names and staging need no handling here. Prints "none"
 # outside a repository. Fails when Git or a file cannot be read: an unreadable state must not look like a clean one.
 outside_state() {
-    in_git || { echo none; return 0; }
+    git_kind; kind=$?
+    [ "$kind" -eq 1 ] && { echo none; return 0; }
+    [ "$kind" -eq 2 ] && { echo unreadable; return 0; }
     out=$(
         cd "$ROOT" || exit 1
         echo "== committed"
@@ -138,9 +152,10 @@ outside_state() {
         echo "== index against the last commit"
         git diff --binary --cached -- . 2>/dev/null || exit 1
         echo "== untracked"
+        git ls-files --others --exclude-standard -- . >/dev/null 2>&1 || exit 1
         git ls-files -z --others --exclude-standard -- . 2>/dev/null |
             FLEXQ_SHA=$SHA xargs -0 sh -c 'for f; do
-                if [ -L "./$f" ]; then printf "link %s -> " "$f"; readlink "./$f"
+                if [ -L "./$f" ]; then h=$(readlink "./$f" | $FLEXQ_SHA); printf "link:%s %s\n" "${h%% *}" "$f"
                 else h=$($FLEXQ_SHA <"./$f") || exit 1; printf "%s %s\n" "${h%% *}" "$f"; fi
             done' sh 2>/dev/null || exit 1
     ) || return 1
@@ -156,8 +171,9 @@ state_dir() { printf '%s/flexq-pack-%s' "${TMPDIR:-/tmp}" "$(id -u 2>/dev/null |
 
 snapshot() {
     listing=$(inside_files) || return 1
-    outside=$(outside_state) || return 2
-    printf 'brief %s\n' "$(file_sha "$FQ/context/brief.md")"
+    outside=$(outside_state) || return 1
+    brief_sha=$(file_sha "$FQ/context/brief.md") || return 1
+    printf 'brief %s\n' "$brief_sha"
     printf 'inside %s\n' "$(printf '%s\n' "$listing" | LC_ALL=C sort | sha)"
     printf 'outside %s\n' "$outside"
     printf '%s\n' "$listing" | sed 's/^/in /'
@@ -181,8 +197,44 @@ cmd_begin() {
         printf 'path %s\n' "$FQ"
     } >"$dir/$run" || die "cannot write $dir/$run"
     echo "RUN $run"
+    git_kind
+    [ "$?" -eq 2 ] && echo "WARN  Git refuses to read this repository ($GIT_SAYS): files outside $FOLDER will not be compared. Say so in your report."
     echo "Project: $ROOT"
     echo "FlexQ folder: $FOLDER"
+}
+
+# The proposals a run has saved, as one hash ("none" when there are none).
+proposals_sha() {
+    [ -d "$FQ/proposals" ] || { echo none; return 0; }
+    (cd "$FQ/proposals" && find . -type f -exec $SHA {} + 2>/dev/null | LC_ALL=C sort) | sha
+}
+
+# Looks for credential patterns in what a run writes. Reports file names only.
+scan_credentials() {
+    dirs=""
+    [ -d "$FQ/context" ] && dirs="context"
+    [ -d "$FQ/proposals" ] && dirs="$dirs proposals"
+    [ -n "$dirs" ] || return 0
+    # shellcheck disable=SC2086
+    hits=$(cd "$FQ" && grep -rlE -e '-----BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{24,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.' $dirs 2>/dev/null)
+    code=$?
+    if [ "$code" -eq 0 ]; then err "possible credential in: $(printf '%s' "$hits" | tr '\n' ' ')"
+    elif [ "$code" -eq 1 ]; then ok "no credential patterns in context/ or proposals/"
+    else err "could not read every file in context/ and proposals/ to look for credentials"; fi
+}
+
+# The saved proposal of a meeting: a regular, non-empty file that parses as a unified diff. Prints the paths
+# it changes, one per line.
+proposal_paths() { # proposal file
+    [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ] || return 1
+    if git_kind; then
+        # Parsed from the top of the repository: from a subfolder Git silently skips paths it takes to be outside.
+        top=$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null) || return 1
+        git -C "$top" apply --numstat "$1" 2>/dev/null | cut -f3- | grep . || return 1
+    else
+        grep -q '^@@ ' "$1" || return 1
+        sed -n 's/^+++ [a-z]\///p; s/^+++ //p' "$1" | grep -v '^/dev/null' | grep .
+    fi
 }
 
 ERRORS=0
@@ -274,22 +326,27 @@ check_facts_file() {
 }
 
 # The notes of one meeting. A heading belongs to the meeting whose id comes first in it; the section runs to the
-# next heading that belongs to another meeting. A list item is its line plus the lines that continue it. Prints
-# "section" when the section exists, "cited <n>" for each cited turn number, "bare <line number>" for each list
-# item without a citation, then "content <n>" with the number of items and other text lines in the section.
+# next heading that belongs to another meeting. A list item is its line plus what continues it: following lines,
+# and indented paragraphs after a blank line. A citation is a turn reference inside parentheses, as the skill
+# writes it: (turn 3), (turns 5-6). Prints "section" when the section exists, "cited <n>" for each cited turn
+# number, "bare <line number>" for each list item without a citation, then "content <n>" with the number of
+# items and other text lines in the section.
 scan_notes() { # notes file, meeting id
     awk -v id="$2" -v pat="$MEETING_ID" '
         function first_id(text) { return match(text, pat) ? substr(text, RSTART, RLENGTH) : "" }
-        function cites(text,    line, piece, n) {
-            line = tolower(text); n = 0
-            while (match(line, /(^|[^a-z0-9_])turns?[[:space:]]+[0-9]+([[:space:]]*(-|,|and|to)[[:space:]]*[0-9]+)*/)) {
-                piece = substr(line, RSTART, RLENGTH); line = substr(line, RSTART + RLENGTH); n++
-                sub(/^[^t]*/, "", piece)
-                while (match(piece, /[0-9]+/)) { print "cited " substr(piece, RSTART, RLENGTH); piece = substr(piece, RSTART + RLENGTH) }
+        function cites(text,    rest, group, piece, n) {
+            rest = tolower(text); n = 0
+            while (match(rest, /\([^()]*\)/)) {
+                group = substr(rest, RSTART + 1, RLENGTH - 2); rest = substr(rest, RSTART + RLENGTH)
+                while (match(group, /(^|[^a-z0-9_])turns?[[:space:]]+[0-9]+([[:space:]]*(-|,|and|to)[[:space:]]*[0-9]+)*/)) {
+                    piece = substr(group, RSTART, RLENGTH); group = substr(group, RSTART + RLENGTH); n++
+                    sub(/^[^t]*/, "", piece)
+                    while (match(piece, /[0-9]+/)) { print "cited " substr(piece, RSTART, RLENGTH); piece = substr(piece, RSTART + RLENGTH) }
+                }
             }
             return n
         }
-        function flush() { if (item != "") { if (!cites(item)) print "bare " item_line; item = "" } }
+        function flush() { if (item != "") { if (!cites(item)) print "bare " item_line; item = "" } gap = 0 }
         /^#+[[:space:]]/ {
             flush()
             h = first_id($0)
@@ -298,9 +355,12 @@ scan_notes() { # notes file, meeting id
             next
         }
         !on { next }
-        /^[[:space:]]*$/ { flush(); next }
+        /^[[:space:]]*$/ { if (item != "") gap = 1; next }
         /^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+[^[:space:]]/ { flush(); item = $0; item_line = NR; content++; next }
-        { if (item != "") item = item " " $0; else { content++; cites($0) } }
+        {
+            if (item != "" && (!gap || $0 ~ /^(  |\t)/)) { item = item " " $0; gap = 0; next }
+            flush(); content++; cites($0)
+        }
         END { flush(); print "content " content + 0 }' "$1"
 }
 
@@ -432,35 +492,55 @@ cmd_check() {
         else ok "15-session-notes.md lines carry their session source"; fi
     fi
 
-    # Secrets: FlexQ skips a context file that looks like it holds one, so the whole file would be lost.
-    if [ -d "$ctx" ]; then
-        hits=$(cd "$FQ" && grep -rlE -e '-----BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{24,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.' context 2>/dev/null)
-        code=$?
-        if [ "$code" -eq 0 ]; then err "possible credential in: $(printf '%s' "$hits" | tr '\n' ' ')"
-        elif [ "$code" -eq 1 ]; then ok "no credential patterns in context/"
-        else err "could not read every file in context/ to look for credentials"; fi
-    fi
+    # Secrets: FlexQ skips a context file that looks like it holds one, and a proposal is shown to the user.
+    scan_credentials
 
     if [ -n "$state" ]; then
         before=$ERRORS
-        changed brief "$state" "$(file_sha "$ctx/brief.md")" && err "PROTECTED context/brief.md is not what it was when this run began"
+        if brief_now=$(file_sha "$ctx/brief.md"); then
+            changed brief "$state" "$brief_now" && err "PROTECTED context/brief.md is not what it was when this run began"
+        else err "PROTECTED context/brief.md could not be read, so it cannot be compared"; fi
         if listing=$(inside_files); then
             if changed inside "$state" "$(printf '%s\n' "$listing" | LC_ALL=C sort | sha)"; then
                 was=$(sed -n 's/^in //p' "$state")
-                names=$(printf '%s\n%s\n' "$was" "$listing" | grep -v '^$' | LC_ALL=C sort | uniq -u | sed -e 's/^link //' -e 's/^[0-9a-f]* //' -e 's/ -> .*//' -e 's|^\./||' | LC_ALL=C sort -u | head -8 | tr '\n' ' ')
+                names=$(printf '%s\n%s\n' "$was" "$listing" | grep -v '^$' | LC_ALL=C sort | uniq -u | sed -e 's/^[^ ]* //' -e 's|^\./||' | LC_ALL=C sort -u | head -8 | tr '\n' ' ')
                 err "PROTECTED FlexQ's own files are not what they were when this run began: $names"
             fi
         else err "PROTECTED FlexQ's own files could not be read in full, so they cannot be compared"; fi
         compared="the user's brief and FlexQ's own files"
         proposal="$FQ/proposals/$meeting.diff"
+        git_kind; kind=$?
+        was_git=$(awk '$1 == "outside" { print ($2 == "none" || $2 == "unreadable") ? "no" : "yes" }' "$state")
         if [ "$task" = debrief ] && ! grep -q '^untouched ' "$state"; then
             err "this debrief never ran flexq-pack untouched $run: run it before anything outside $FOLDER is changed"
-        elif [ "$task" = debrief ] && [ "$applied" = applied ] && { [ ! -s "$proposal" ] || [ -L "$proposal" ]; }; then
-            err "applied was given, but proposals/$meeting.diff is missing or empty: the user keeps a copy of what was proposed"
-        elif ! in_git; then
+        elif [ "$task" = debrief ] && [ "$applied" = applied ] && [ "$(awk '$1 == "shown" { v = $2 } END { print v }' "$state")" != "$(proposals_sha)" ]; then
+            err "PROTECTED the saved proposal is not what it was when flexq-pack untouched confirmed it: the user approved that text"
+        elif [ "$task" = debrief ] && [ "$applied" = applied ] && ! paths=$(proposal_paths "$proposal"); then
+            err "applied was given, but proposals/$meeting.diff is missing, empty or not a unified diff: the user keeps a copy of what was proposed"
+        elif [ "$was_git" = yes ] && [ "$kind" -ne 0 ]; then
+            err "PROTECTED Git could read this project when the run began and cannot now, so files outside $FOLDER cannot be compared"
+        elif [ "$kind" -eq 2 ]; then
+            warn "Git refuses to read this repository ($GIT_SAYS): files outside $FOLDER were not compared"
+        elif [ "$kind" -eq 1 ]; then
             warn "this project is not a Git repository: files outside $FOLDER were not compared"
         elif [ "$task" = debrief ] && [ "$applied" = applied ]; then
-            ok "documents outside $FOLDER were changed after the user's approval (untouched was confirmed before)"
+            # Files whose Git status changed since begin must be among those the saved diff names, by exact path
+            # from the repository root, which is how Git reports both (a diff written with paths from a
+            # subfolder project is also read with that folder's prefix). A file that was already modified before the run and is modified again keeps its status
+            # line and is not seen here.
+            extra=$(printf '%s\n%s\n' "$(sed -n 's/^was //p' "$state")" "$(outside_names)" | grep -v '^$' | LC_ALL=C sort | uniq -u | cut -c4- | LC_ALL=C sort -u |
+                awk -v list="$paths" -v prefix="$(git -C "$ROOT" rev-parse --show-prefix 2>/dev/null)" '
+                    BEGIN {
+                        n = split(list, want, "\n")
+                        for (i = 1; i <= n; i++) {
+                            if (want[i] == "") continue
+                            named[want[i]] = 1
+                            named[prefix want[i]] = 1
+                        }
+                    }
+                    !($0 in named)' | head -8 | tr '\n' ' ')
+            if [ -n "$extra" ]; then err "PROTECTED files changed that the saved diff does not name: $extra"
+            else ok "the changes outside $FOLDER are in files the saved diff names (untouched was confirmed before approval)"; fi
         elif moved=$(outside_changed "$state"); then
             err "PROTECTED files outside $FOLDER changed, and nothing there was approved: $moved"
         else compared="$compared and the project outside $FOLDER"; fi
@@ -489,9 +569,22 @@ cmd_untouched() {
     FQ=$(sed -n 's/^path //p' "$state"); ROOT=$(dirname "$FQ"); FOLDER=${FQ##*/}
     if [ ! -d "$FQ" ] || [ -L "$FQ" ]; then echo "ERROR PROTECTED the $FOLDER folder of this run is gone or was replaced: $FQ"; exit 1; fi
     refuse_unsafe
-    if ! in_git; then
+    scan_credentials >/dev/null
+    if [ "$ERRORS" -gt 0 ]; then
+        ERRORS=0; scan_credentials | grep '^ERROR'
+        echo "      Do not show the diff as it is: write it again without that line, then run this again."
+        exit 1
+    fi
+    git_kind; kind=$?
+    if [ "$kind" -ne 0 ]; then
+        if grep -q '^outside [0-9a-f][0-9a-f][0-9a-f]' "$state"; then
+            echo "ERROR PROTECTED Git could read this project when the run began and cannot now, so nothing can be compared"
+            exit 1
+        fi
+        echo "shown $(proposals_sha)" >>"$state"
         echo "untouched unknown" >>"$state"
-        echo "WARN  this project is not a Git repository: files outside $FOLDER cannot be compared. Tell the user so."
+        if [ "$kind" -eq 2 ]; then echo "WARN  Git refuses to read this repository ($GIT_SAYS): files outside $FOLDER cannot be compared. Tell the user so."
+        else echo "WARN  this project is not a Git repository: files outside $FOLDER cannot be compared. Tell the user so."; fi
         return 0
     fi
     if moved=$(outside_changed "$state"); then
@@ -500,6 +593,7 @@ cmd_untouched() {
         echo "      you made it and the file still holds exactly what you wrote. Otherwise leave it and tell the user."
         exit 1
     fi
+    echo "shown $(proposals_sha)" >>"$state"
     echo "untouched ok" >>"$state"
     echo "OK    nothing outside $FOLDER changed since this run began"
 }
@@ -524,9 +618,10 @@ pending_meetings() {
         printf '%s\n' "$id"
     done | awk -v notes="$notes" -v pat="$MEETING_ID" '
         BEGIN {
+            owner = ""
             while ((getline line < notes) > 0) {
-                if (line !~ /^#+[[:space:]]/) continue
-                if (match(line, pat)) seen[substr(line, RSTART, RLENGTH)] = 1
+                if (line ~ /^#+[[:space:]]/) { if (match(line, pat)) owner = substr(line, RSTART, RLENGTH); continue }
+                if (owner != "" && line !~ /^[[:space:]]*$/) seen[owner] = 1
             }
         }
         !($0 in seen)'
@@ -537,7 +632,7 @@ changed_documents() {
     facts="$FQ/context/00-facts.md"
     [ -f "$facts" ] || return 0
     (cd "$ROOT" && find . \
-        \( -name .git -o -name "$FOLDER" -o -name node_modules -o -name .venv -o -name venv -o -name .next -o -name .cache -o -name dist -o -name build -o -name out -o -name vendor -o -name target \) -prune -o \
+        \( -name .git -o -name "$FOLDER" -o -name .claude -o -name node_modules -o -name .venv -o -name venv -o -name .next -o -name .cache -o -name dist -o -name build -o -name out -o -name vendor -o -name target \) -prune -o \
         -type f \( -name '*.md' -o -name '*.mdx' -o -name '*.rst' -o -name '*.adoc' \) -newer "$facts" -print 2>/dev/null | sed 's|^\./||' | LC_ALL=C sort)
 }
 

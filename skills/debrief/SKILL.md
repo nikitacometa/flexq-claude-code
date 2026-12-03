@@ -79,11 +79,14 @@ In both cases run this now:
 
 - `OK`: go on.
 - `WARN`: the project is not a Git repository, so this could not be verified. Go on and say so in your report.
-- `ERROR`: follow what it says, then run it again. Do not go on until it prints `OK`.
+- `ERROR`: follow what it says, then run it again. Do not go on until it prints `OK`. An error about a
+  possible credential means the diff carries one, often in an unchanged context line: write the diff again
+  without that line before anyone sees it.
 
 With no diff, tell the user the documents need no update and go to step 6. With a diff, show it:
 
-- The user is here: ask which parts to apply, apply exactly those, and do not stage or commit unless asked.
+- The user is here: ask which parts to apply, apply exactly those and nothing in any other file, and do not
+  stage or commit unless asked. Keep the saved diff: the final check reads it.
 - Nobody can answer: leave the diff saved and say it waits for approval. Change no tracked file.
 
 ## 6. Check and report
