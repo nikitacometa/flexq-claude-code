@@ -49,12 +49,16 @@ it ends with a source, nothing that looks like a credential was written, a debri
 citations for its call, and your brief and everything FlexQ keeps in the folder are byte-for-byte what they
 were when the run began. A prepare also has to leave the rest of your repository as Git saw it at the start
 (working tree, index and commits). A debrief saves its proposed changes as a diff, checks that diff before
-you see it (Git can read it, no credential pattern in it, nothing that Git tracks or would track outside the
+you see it (Git can read it, or where Git cannot run it has the shape of a diff; no credential pattern in it; nothing that Git tracks or would track outside the
 folder differs yet; files Git ignores are not compared, and the end state is compared, not the history) and keeps it as
 shown. What is applied after you approve is yours to review: the check does not compare it.
 
 Where Git refuses to read the repository (some sandboxes), the plugin still works and says so: files outside
-the FlexQ folder are then not compared, and it cannot tell whether the folder itself is tracked. If one of them changed and the agent
+the FlexQ folder are then not compared, and it cannot tell whether the folder itself is tracked.
+
+Known limits of the check: sources and turn citations are checked for form, not for meaning; two debriefs of
+the same call running at once can overwrite each other's proposal; a change of only the executable bit of an
+untracked file is not seen. If one of them changed and the agent
 did not change it (you typed a new goal in FlexQ meanwhile), it tells you instead of undoing your edit.
 
 The plugin refuses a `.flexq` folder that is committed to the repository: FlexQ never tracks its folder, so one

@@ -134,6 +134,7 @@ debrief; expect "check: a debrief without meeting notes" 1 "20-meeting-notes.md 
 debrief; echo "Notes about some other call" >"$P/.flexq/context/20-meeting-notes.md"
 expect "check: notes that do not mention the meeting" 1 "no section for $MID" "$PACK" check "$RUN" "$MID"
 OLD=flexq-2026-11-20_100000-old111
+PEM="-----BEGIN RSA PRIVATE"; PEM="$PEM KEY-----" # assembled here so that no scanner takes this file for a key
 debrief; printf '## %s\n\n- Launch moves to February second\n\n## %s\n\n- An older decision (turn 5)\n' "$MID" "$OLD" >"$P/.flexq/context/20-meeting-notes.md"
 expect "check: a citation in another call's section does not count" 1 "list items of $MID without a turn citation" "$PACK" check "$RUN" "$MID"
 debrief; printf '## %s\n\n- See also %s, decided then (turn 2)\n' "$OLD" "$MID" >"$P/.flexq/context/20-meeting-notes.md"
@@ -204,6 +205,8 @@ expect "check: project.json rewritten" 1 "PROTECTED FlexQ's own files.*project.j
 
 fresh; rm "$P/.flexq/project.json"
 expect "check: project.json deleted during the run is a protected change, not a missing project" 1 "PROTECTED FlexQ's own files.*project.json" "$PACK" check "$RUN"
+bare; echo "They pasted $PEM in chat" >>"$P/.flexq/context/brief.md"; RUN=$("$PACK" begin prepare "$P" | awk '$1 == "RUN" { print $2 }'); pack
+expect "check: the user's own brief is not scanned for credentials" 0 "^PASSED$" "$PACK" check "$RUN"
 bare; chmod 000 "$P/.flexq/context/brief.md"
 if [ "$(id -u)" -ne 0 ]; then expect "begin: an unreadable brief stops the run" 2 "cannot read every file" "$PACK" begin prepare "$P"; fi
 chmod 644 "$P/.flexq/context/brief.md"
@@ -253,6 +256,13 @@ if command -v git >/dev/null 2>&1; then
     expect "untouched: a folder in place of the proposal" 1 "is missing or is not a unified diff" "$PACK" untouched "$RUN" "$MID" proposal
     start_debrief; mkdir -p "$P/.flexq/proposals"; printf -- 'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n-old\n+new\n' >"$P/.flexq/proposals/$MID.diff"
     expect "untouched: a diff without a hunk header" 1 "is missing or is not a unified diff" "$PACK" untouched "$RUN" "$MID" proposal
+    start_debrief; mkdir -p "$P/.flexq/proposals"; printf -- '--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-# ledger-sync\n+# ledger sync\n--- a/docs/status.md\n+++ b/docs/status.md\n-old\n+new\n' >"$P/.flexq/proposals/$MID.diff"
+    expect "untouched: a second file whose change has no hunk header" 1 "is missing or is not a unified diff" "$PACK" untouched "$RUN" "$MID" proposal
+    start_debrief; mkdir -p "$P/.flexq/proposals"; echo "$PEM" >"$P/.flexq/proposals/$MID.diff"; "$PACK" untouched "$RUN" "$MID" none >/dev/null
+    expect "check: an earlier proposal of the same call is not scanned in a run that proposes nothing" 0 "^PASSED$" "$PACK" check "$RUN" "$MID"
+    start_debrief
+    expect "untouched: a meeting id with a line break after it" 2 "usage: flexq-pack untouched" "$PACK" untouched "$RUN" "$MID
+" none
     start_debrief
     expect "untouched: proposal was announced and no file was saved" 1 "is missing or is not a unified diff" "$PACK" untouched "$RUN" "$MID" proposal
     start_debrief; mkdir -p "$P/.flexq/proposals"; echo "left over, not a diff" >"$P/.flexq/proposals/$MID.diff"

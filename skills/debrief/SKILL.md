@@ -82,8 +82,9 @@ In both cases run this now, before showing anything:
 with `proposal` when you saved a diff in this run, and `none` in its place when you did not.
 
 - Exit code 0: go on. An `OK` line means that nothing Git tracks or would track outside the FlexQ folder
-  differs from the start of the run (files Git ignores are not compared). A `WARN` line means that could not
-  be compared, and says why: repeat that reason in your report.
+  differs from the start of the run (files Git ignores are not compared). A `WARN` line names something
+  that could not be checked (the project files, or the hunks of the diff) and says why: repeat each one in
+  your report.
 - Any other exit code: follow what it printed, then run it again. Do not go on before it exits with 0. An error
   about a possible credential means the diff carries one, often in an unchanged context line: write the diff
   again without that line. An error about the format means Git cannot read the diff: write it again.
@@ -105,7 +106,8 @@ Run:
 ```
 
 Add the word `applied` at the end only if the user approved changes in step 5 and you made them. Without
-`applied` the check expects everything outside the FlexQ folder, commits included, to be as it was. With it,
+`applied` the check expects what Git tracks or would track outside the FlexQ folder to end as it began (files
+Git ignores are not compared). With it,
 the check does not compare what you changed after the approval: say in your report exactly which files you
 changed and that the check did not compare them, so the user can review them. Repeat the reason of any other
 `WARN` line of the check in your report as well.

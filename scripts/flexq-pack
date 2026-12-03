@@ -209,6 +209,8 @@ cmd_begin() {
 
 # A meeting id, whole: nothing before or after it, no second line.
 is_meeting_id() {
+    case "$1" in *"
+"*) return 1 ;; esac
     printf '%s' "$1" | awk -v pat="^($MEETING_ID)\$" 'NR > 1 || $0 !~ pat { bad = 1 } END { exit (NR == 1 && !bad) ? 0 : 1 }'
 }
 
@@ -225,25 +227,23 @@ proposal_sha() { # meeting id
 # of a diff but Git cannot run here (not installed, or a sandbox stops it), so its hunks were not verified.
 proposal_parses() { # proposal file
     [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ] || return 1
-    grep -q '^@@ -[0-9][0-9,]* +[0-9][0-9,]* @@' "$1" || return 1
-    grep -q '^--- ' "$1" && grep -q '^+++ ' "$1" || return 1
-    (cd "${TMPDIR:-/tmp}" && git --version >/dev/null 2>&1) || return 2
-    (cd "${TMPDIR:-/tmp}" && git apply --numstat "$1" 2>/dev/null | grep -q .) || return 1
+    # Every file header pair is followed at once by a hunk header of its own.
+    awk '
+        want { if ($0 !~ /^@@ -[0-9][0-9,]* [+][0-9][0-9,]* @@/) bad = 1; want = 0 }
+        /^--- / { minus = NR; next }
+        /^[+][+][+] / { if (minus != NR - 1) bad = 1; want = 1; pairs++ }
+        END { exit (pairs > 0 && !bad && !want) ? 0 : 1 }' "$1" || return 1
+    (cd / && git --version >/dev/null 2>&1) || return 2
+    (cd / && git apply --numstat "$1" 2>/dev/null | grep -q .) || return 1
 }
 
 CREDENTIALS='-----BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{24,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.'
 
-# Looks for credential patterns in what a run writes: the context files, and one proposal when a meeting is
-# named. Paths go to grep as separate arguments. Reports file names only.
-scan_credentials() { # [meeting id]
-    set -- "${1:-}"
-    hits=$(
-        cd "$FQ" || exit 2
-        if [ -n "$1" ] && [ -f "proposals/$1.diff" ]; then set -- context "proposals/$1.diff"; else set -- context; fi
-        [ -d context ] || shift
-        [ "$#" -gt 0 ] || exit 1
-        grep -rlE -e "$CREDENTIALS" "$@" 2>/dev/null
-    )
+# Looks for credential patterns in the context files a run writes (not in the user's own brief). Reports file
+# names only.
+scan_credentials() {
+    [ -d "$FQ/context" ] || return 0
+    hits=$(cd "$FQ" && grep -rlE --exclude=brief.md -e "$CREDENTIALS" context 2>/dev/null)
     code=$?
     if [ "$code" -eq 0 ]; then err "possible credential in: $(printf '%s' "$hits" | tr '\n' ' ')"
     elif [ "$code" -eq 1 ]; then ok "no credential patterns in what this run wrote"
@@ -506,7 +506,8 @@ cmd_check() {
     fi
 
     # Secrets: FlexQ skips a context file that looks like it holds one, and a proposal is shown to the user.
-    if [ "$task" = debrief ] && is_meeting_id "$meeting"; then scan_credentials "$meeting"; else scan_credentials; fi
+    # The proposal was scanned by untouched before it was shown, and is held to those bytes since.
+    scan_credentials
 
     if [ -n "$state" ]; then
         before=$ERRORS
@@ -536,7 +537,7 @@ cmd_check() {
             err "PROTECTED proposals/$meeting.diff is not what it was when flexq-pack untouched passed: that is the text the user was shown"
         elif [ "$task" = debrief ] && [ "$applied" = applied ] && [ "$shown_mode" != proposal ]; then
             err "applied was given, but this run proposed no diff for $meeting: the user keeps a copy of what was proposed"
-        elif [ "$readable" = yes ] && { [ "$kind" -ne 0 ] || ! outside_state >/dev/null; }; then
+        elif [ "$readable" = yes ] && { [ "$kind" -ne 0 ] || ! now=$(outside_state) || [ "$now" = none ] || [ "$now" = unreadable ]; }; then
             err "PROTECTED Git could read this project when the run began and cannot now, so files outside $FOLDER cannot be compared"
         elif [ "$task" = debrief ] && [ "$applied" = applied ]; then
             warn "the user approved changes outside $FOLDER: what was applied after the approval is theirs to review, this check does not compare it"
@@ -635,9 +636,9 @@ pending_meetings() {
         id=${id%.json}
         case "$id" in *.meta) continue ;; esac
         printf '%s\n' "$id"
-    done | awk -v notes="$notes" -v pat="$MEETING_ID" '
+    done | NOTES="$notes" awk -v pat="$MEETING_ID" '
         BEGIN {
-            owner = ""
+            owner = ""; notes = ENVIRON["NOTES"]
             while ((getline line < notes) > 0) {
                 if (line ~ /^#+[[:space:]]/) { if (match(line, pat)) owner = substr(line, RSTART, RLENGTH); continue }
                 if (owner != "" && line !~ /^[[:space:]]*$/) seen[owner] = 1
