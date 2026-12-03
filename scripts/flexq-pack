@@ -109,33 +109,42 @@ file_sha() {
     else echo absent; fi
 }
 
-# Names and contents of everything FlexQ generates under meetings/. File names go to the hash tool as
-# arguments, so a name with a newline cannot hide a file.
-meetings_sha() {
-    [ -d "$FQ/meetings" ] || { echo absent; return 0; }
-    out=$(cd "$FQ/meetings" && find . -type f -exec $SHA {} + 2>/dev/null) || return 1
-    links=$(cd "$FQ/meetings" && find . -type l -exec sh -c 'for f; do printf "%s -> %s\n" "$f" "$(readlink "$f")"; done' sh {} + 2>/dev/null | LC_ALL=C sort)
-    printf '%s\n%s\n' "$(printf '%s\n' "$out" | LC_ALL=C sort)" "$links" | sha
+# Everything in the FlexQ folder that a run may not change, one line per file: all of it except what a run
+# writes (context/ and proposals/). The user's brief lives in context/ and is recorded separately. File names
+# reach the hash tool as arguments. Fails when a file cannot be read.
+inside_files() {
+    (cd "$FQ" && FLEXQ_SHA=$SHA find . \( -path ./context -o -path ./proposals \) -prune -o \( -type f -o -type l \) \
+        -exec sh -c 'for f; do
+            if [ -L "$f" ]; then printf "link %s -> " "$f"; readlink "$f"
+            else h=$($FLEXQ_SHA <"$f") || exit 1; printf "%s %s\n" "${h%% *}" "$f"; fi
+        done' sh {} + 2>/dev/null) || return 1
 }
 
 in_git() { command -v git >/dev/null 2>&1 && git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; }
 
-# Everything Git can tell about the project's files outside the FlexQ folder, as one hash: the working tree
-# against the index, the index against the last commit, and the bytes of every untracked file that is not
-# ignored. Staging a file moves its change from the first to the second, so that shows too. Git prints all of it itself, with paths NUL-separated or inside a diff, so odd file
-# names and a project that is a subfolder of a repository need no handling here. "none" outside a repository.
+# Everything Git can tell about the project outside the FlexQ folder, as one hash: the committed tree of the
+# project's own folder, the working tree against the index, the index against the last commit, and the bytes of
+# every untracked file that is not ignored. Git prints all of it itself, limited to the project's subtree, so a
+# project that is a subfolder of a repository, odd file names and staging need no handling here. Prints "none"
+# outside a repository. Fails when Git or a file cannot be read: an unreadable state must not look like a clean one.
 outside_state() {
     in_git || { echo none; return 0; }
-    (
+    out=$(
         cd "$ROOT" || exit 1
+        echo "== committed"
+        git rev-parse --verify -q "HEAD:./" 2>/dev/null || echo "no commit"
         echo "== working tree against the index"
-        git diff --binary -- . 2>/dev/null
+        git diff --binary -- . 2>/dev/null || exit 1
         echo "== index against the last commit"
-        git diff --binary --cached -- . 2>/dev/null
+        git diff --binary --cached -- . 2>/dev/null || exit 1
         echo "== untracked"
         git ls-files -z --others --exclude-standard -- . 2>/dev/null |
-            FLEXQ_SHA=$SHA xargs -0 sh -c 'for f; do if [ -L "$f" ]; then printf "link %s -> %s\n" "$f" "$(readlink "$f")"; else $FLEXQ_SHA "$f"; fi; done' sh 2>/dev/null
-    ) | sha
+            FLEXQ_SHA=$SHA xargs -0 sh -c 'for f; do
+                if [ -L "./$f" ]; then printf "link %s -> " "$f"; readlink "./$f"
+                else h=$($FLEXQ_SHA <"./$f") || exit 1; printf "%s %s\n" "${h%% *}" "$f"; fi
+            done' sh 2>/dev/null || exit 1
+    ) || return 1
+    printf '%s\n' "$out" | sha
 }
 # The same state as lines a person can read, to name what changed. Best effort: the hash above decides.
 outside_names() {
@@ -146,13 +155,13 @@ outside_names() {
 state_dir() { printf '%s/flexq-pack-%s' "${TMPDIR:-/tmp}" "$(id -u 2>/dev/null || echo 0)"; }
 
 snapshot() {
-    m=$(meetings_sha) || return 1
+    listing=$(inside_files) || return 1
+    outside=$(outside_state) || return 2
     printf 'brief %s\n' "$(file_sha "$FQ/context/brief.md")"
-    printf 'meetings %s\n' "$m"
-    printf 'index %s\n' "$(file_sha "$FQ/index.md")"
-    printf 'readme %s\n' "$(file_sha "$FQ/README.md")"
-    printf 'gitignore %s\n' "$(file_sha "$FQ/.gitignore")"
-    printf 'project %s\n' "$(file_sha "$FQ/project.json")"
+    printf 'inside %s\n' "$(printf '%s\n' "$listing" | LC_ALL=C sort | sha)"
+    printf 'outside %s\n' "$outside"
+    printf '%s\n' "$listing" | sed 's/^/in /'
+    outside_names | sed 's/^/was /'
 }
 
 cmd_begin() {
@@ -165,12 +174,10 @@ cmd_begin() {
     case "$FQ" in *"
 "*) die "the project path holds a line break" ;; esac
     run=$(printf '%s %s %s' "$FQ" "$$" "$(date +%s)" | sha | cut -c1-12)
-    snap=$(snapshot) || die "cannot read every file under $FOLDER/meetings: nothing was recorded"
+    snap=$(snapshot) || die "cannot read every file under $FOLDER or the Git state of the project: nothing was recorded"
     {
         printf 'task %s\n' "$task"
         printf '%s\n' "$snap"
-        printf 'outside %s\n' "$(outside_state)"
-        outside_names | sed 's/^/was /'
         printf 'path %s\n' "$FQ"
     } >"$dir/$run" || die "cannot write $dir/$run"
     echo "RUN $run"
@@ -267,25 +274,34 @@ check_facts_file() {
 }
 
 # The notes of one meeting. A heading belongs to the meeting whose id comes first in it; the section runs to the
-# next heading that belongs to another meeting. Prints "section" when it exists, "cited <n>" for each cited turn
-# number, "bare <line number>" for each list item of the section without a citation.
+# next heading that belongs to another meeting. A list item is its line plus the lines that continue it. Prints
+# "section" when the section exists, "cited <n>" for each cited turn number, "bare <line number>" for each list
+# item without a citation, then "content <n>" with the number of items and other text lines in the section.
 scan_notes() { # notes file, meeting id
     awk -v id="$2" -v pat="$MEETING_ID" '
         function first_id(text) { return match(text, pat) ? substr(text, RSTART, RLENGTH) : "" }
+        function cites(text,    line, piece, n) {
+            line = tolower(text); n = 0
+            while (match(line, /(^|[^a-z0-9_])turns?[[:space:]]+[0-9]+([[:space:]]*(-|,|and|to)[[:space:]]*[0-9]+)*/)) {
+                piece = substr(line, RSTART, RLENGTH); line = substr(line, RSTART + RLENGTH); n++
+                sub(/^[^t]*/, "", piece)
+                while (match(piece, /[0-9]+/)) { print "cited " substr(piece, RSTART, RLENGTH); piece = substr(piece, RSTART + RLENGTH) }
+            }
+            return n
+        }
+        function flush() { if (item != "") { if (!cites(item)) print "bare " item_line; item = "" } }
         /^#+[[:space:]]/ {
+            flush()
             h = first_id($0)
             if (h == id) { on = 1; print "section" }
             else if (h != "") on = 0
             next
         }
-        on {
-            line = tolower($0); cites = 0
-            while (match(line, /(^|[^a-z])turns?[[:space:]]+[0-9]+([[:space:]]*(-|,|and|to)[[:space:]]*[0-9]+)*/)) {
-                piece = substr(line, RSTART, RLENGTH); line = substr(line, RSTART + RLENGTH); cites++
-                while (match(piece, /[0-9]+/)) { print "cited " substr(piece, RSTART, RLENGTH); piece = substr(piece, RSTART + RLENGTH) }
-            }
-            if ($0 ~ /^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+[^[:space:]]/ && !cites) print "bare " NR
-        }' "$1"
+        !on { next }
+        /^[[:space:]]*$/ { flush(); next }
+        /^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+[^[:space:]]/ { flush(); item = $0; item_line = NR; content++; next }
+        { if (item != "") item = item " " $0; else { content++; cites($0) } }
+        END { flush(); print "content " content + 0 }' "$1"
 }
 
 # The highest turn number in a meeting archive as FlexQ writes it (one "id": "<n>" per turn).
@@ -293,8 +309,19 @@ last_turn() {
     awk 'match($0, /"id":[[:space:]]*"[0-9]+"/) { v = $0; sub(/.*"id":[[:space:]]*"/, "", v); sub(/".*/, "", v); if (v + 0 > max) max = v + 0 } END { print max + 0 }' "$1"
 }
 
-# Has the project outside the FlexQ folder changed since begin? Returns 0 when it has and prints what Git names.
+# Has the project outside the FlexQ folder changed since begin? Returns 0 when it has (or cannot be read) and
+# prints what Git names.
 outside_changed() { # state file
+    now_state=$(outside_state) || { printf 'the Git state of the project could not be read'; return 0; }
+    [ "$(awk '$1 == "outside" { print $2 }' "$1")" = "$now_state" ] && return 1
+    was=$(sed -n 's/^was //p' "$1")
+    now=$(outside_names)
+    names=$(printf '%s\n%s\n' "$was" "$now" | grep -v '^$' | LC_ALL=C sort | uniq -u | cut -c4- | LC_ALL=C sort -u | head -8 | tr '\n' ' ')
+    printf '%s' "${names:-a commit, or files that were already modified or untracked}"
+    return 0
+}
+
+changed() { # state file
     [ "$(awk '$1 == "outside" { print $2 }' "$1")" = "$(outside_state)" ] && return 1
     was=$(sed -n 's/^was //p' "$1")
     now=$(outside_names)
@@ -379,16 +406,17 @@ cmd_check() {
             last=$(last_turn "$FQ/meetings/$meeting.json")
             cited=$(printf '%s\n' "$scan" | sed -n 's/^cited //p')
             bare=$(printf '%s\n' "$scan" | sed -n 's/^bare //p' | head -12 | tr '\n' ' ')
-            beyond=$(printf '%s\n' "$cited" | awk -v last="$last" '$1 + 0 > last + 0 || $1 + 0 < 1' | head -5 | tr '\n' ' ')
+            content=$(printf '%s\n' "$scan" | sed -n 's/^content //p')
+            beyond=$(printf '%s\n' "$cited" | awk -v last="$last" 'NF && ($1 + 0 > last + 0 || $1 + 0 < 1)' | head -5 | tr '\n' ' ')
             if ! printf '%s\n' "$scan" | grep -qx section; then
                 err "20-meeting-notes.md has no section for $meeting: start it with a heading that begins with the meeting id"
-            elif [ -z "$cited" ]; then
-                err "20-meeting-notes.md: the section of $meeting cites no transcript turn (write them as: turn 3, turns 5-6)"
+            elif [ "${content:-0}" -eq 0 ]; then
+                err "20-meeting-notes.md: the section of $meeting is empty"
             elif [ -n "$bare" ]; then
-                err "20-meeting-notes.md: list items of $meeting without a turn citation (write a section with nothing to list as plain text, not a list item): lines $bare"
+                err "20-meeting-notes.md: list items of $meeting without a turn citation such as (turn 3) or (turns 5-6): lines $bare"
             elif [ -n "$beyond" ]; then
                 err "20-meeting-notes.md: the section of $meeting cites turns the call does not have (it has 1 to $last): $beyond"
-            else ok "20-meeting-notes.md has a section for $meeting, every item with a turn citation"; fi
+            else ok "20-meeting-notes.md has a section for $meeting, every list item with a turn citation"; fi
         fi
     fi
 
@@ -416,18 +444,21 @@ cmd_check() {
     if [ -n "$state" ]; then
         before=$ERRORS
         changed brief "$state" "$(file_sha "$ctx/brief.md")" && err "PROTECTED context/brief.md is not what it was when this run began"
-        if m=$(meetings_sha); then
-            changed meetings "$state" "$m" && err "PROTECTED meetings/ is not what it was when this run began"
-        else err "PROTECTED meetings/ could not be read in full, so it cannot be compared"; fi
-        changed index "$state" "$(file_sha "$FQ/index.md")" && err "PROTECTED index.md is not what it was when this run began"
-        changed readme "$state" "$(file_sha "$FQ/README.md")" && err "PROTECTED README.md is not what it was when this run began"
-        changed gitignore "$state" "$(file_sha "$FQ/.gitignore")" && err "PROTECTED .gitignore is not what it was when this run began"
-        changed project "$state" "$(file_sha "$FQ/project.json")" && err "PROTECTED project.json is not what it was when this run began"
+        if listing=$(inside_files); then
+            if changed inside "$state" "$(printf '%s\n' "$listing" | LC_ALL=C sort | sha)"; then
+                was=$(sed -n 's/^in //p' "$state")
+                names=$(printf '%s\n%s\n' "$was" "$listing" | grep -v '^$' | LC_ALL=C sort | uniq -u | sed -e 's/^link //' -e 's/^[0-9a-f]* //' -e 's/ -> .*//' -e 's|^\./||' | LC_ALL=C sort -u | head -8 | tr '\n' ' ')
+                err "PROTECTED FlexQ's own files are not what they were when this run began: $names"
+            fi
+        else err "PROTECTED FlexQ's own files could not be read in full, so they cannot be compared"; fi
         compared="the user's brief and FlexQ's own files"
-        if ! in_git; then
-            warn "this project is not a Git repository: files outside $FOLDER were not compared"
-        elif [ "$task" = debrief ] && ! grep -q '^untouched ' "$state"; then
+        proposal="$FQ/proposals/$meeting.diff"
+        if [ "$task" = debrief ] && ! grep -q '^untouched ' "$state"; then
             err "this debrief never ran flexq-pack untouched $run: run it before anything outside $FOLDER is changed"
+        elif [ "$task" = debrief ] && [ "$applied" = applied ] && { [ ! -s "$proposal" ] || [ -L "$proposal" ]; }; then
+            err "applied was given, but proposals/$meeting.diff is missing or empty: the user keeps a copy of what was proposed"
+        elif ! in_git; then
+            warn "this project is not a Git repository: files outside $FOLDER were not compared"
         elif [ "$task" = debrief ] && [ "$applied" = applied ]; then
             ok "documents outside $FOLDER were changed after the user's approval (untouched was confirmed before)"
         elif moved=$(outside_changed "$state"); then
@@ -506,7 +537,7 @@ changed_documents() {
     facts="$FQ/context/00-facts.md"
     [ -f "$facts" ] || return 0
     (cd "$ROOT" && find . \
-        \( -name '.?*' -o -name node_modules -o -name dist -o -name build -o -name out -o -name vendor -o -name target \) -prune -o \
+        \( -name .git -o -name "$FOLDER" -o -name node_modules -o -name .venv -o -name venv -o -name .next -o -name .cache -o -name dist -o -name build -o -name out -o -name vendor -o -name target \) -prune -o \
         -type f \( -name '*.md' -o -name '*.mdx' -o -name '*.rst' -o -name '*.adoc' \) -newer "$facts" -print 2>/dev/null | sed 's|^\./||' | LC_ALL=C sort)
 }
 

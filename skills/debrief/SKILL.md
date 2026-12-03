@@ -65,6 +65,7 @@ Do steps 1 to 3 of DEBRIEF from the README: write `.flexq/context/20-meeting-not
 ## 5. Propose the document changes, then apply only what is approved
 
 Until the user approves, nothing outside the FlexQ folder changes: no edit, no staging, no commit.
+A commit is made only when the user asks for one.
 
 Decide what the project's own tracked documents (status, roadmap, changelog, decision records, task list) need.
 If they need changes, write them as one unified diff, without editing the documents, and save it as a new file
@@ -93,8 +94,9 @@ Run:
 "${CLAUDE_PLUGIN_ROOT}/scripts/flexq-pack" check <the run id from step 1> <the meeting id>
 ```
 
-Add the word `applied` at the end only if the user approved changes in step 5 and you made them. Without it
-the check expects everything outside the FlexQ folder to be as it was.
+Add the word `applied` at the end only if the user approved changes in step 5 and you made them; the saved
+diff must still be there. Without `applied` the check expects everything outside the FlexQ folder, commits
+included, to be as it was.
 
 Fix every `ERROR` in the files you wrote until it prints `PASSED`. An `ERROR PROTECTED ...` line names a file
 that is not yours: undo the change only if you made it and the file still holds exactly what you wrote; in
