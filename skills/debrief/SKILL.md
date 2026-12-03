@@ -70,16 +70,20 @@ A commit is made only when the user asks for one.
 Decide what the project's own tracked documents (status, roadmap, changelog, decision records, task list) need.
 If they need changes, write them as one unified diff in the format `git diff` prints (`--- a/<path>`,
 `+++ b/<path>`, paths from the repository root), without editing the documents, and save it as a new file
-`.flexq/proposals/<meeting id>.diff`. If the call changes nothing in them, save no diff.
+`.flexq/proposals/<meeting id>.diff`. If the call changes nothing in them, save no diff; a diff left there by
+an earlier debrief of the same call stays as it is and is not shown again.
 
 In both cases run this now, before showing anything:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/flexq-pack" untouched <the run id from step 1> <the meeting id>
+"${CLAUDE_PLUGIN_ROOT}/scripts/flexq-pack" untouched <the run id from step 1> <the meeting id> proposal
 ```
 
-- Exit code 0: go on. An `OK` line means nothing outside the FlexQ folder changed. A `WARN` line means that
-  could not be compared, and says why: repeat that reason in your report.
+with `proposal` when you saved a diff in this run, and `none` in its place when you did not.
+
+- Exit code 0: go on. An `OK` line means that nothing Git tracks or would track outside the FlexQ folder
+  differs from the start of the run (files Git ignores are not compared). A `WARN` line means that could not
+  be compared, and says why: repeat that reason in your report.
 - Any other exit code: follow what it printed, then run it again. Do not go on before it exits with 0. An error
   about a possible credential means the diff carries one, often in an unchanged context line: write the diff
   again without that line. An error about the format means Git cannot read the diff: write it again.
@@ -103,7 +107,8 @@ Run:
 Add the word `applied` at the end only if the user approved changes in step 5 and you made them. Without
 `applied` the check expects everything outside the FlexQ folder, commits included, to be as it was. With it,
 the check does not compare what you changed after the approval: say in your report exactly which files you
-changed, so the user can review them.
+changed and that the check did not compare them, so the user can review them. Repeat the reason of any other
+`WARN` line of the check in your report as well.
 
 Fix every `ERROR` in the files you wrote until it prints `PASSED`. An `ERROR PROTECTED ...` line names a file
 that is not yours: undo the change only if you made it and the file still holds exactly what you wrote; in

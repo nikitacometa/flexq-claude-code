@@ -125,7 +125,7 @@ expect "check: Open questions inside a code block is not the heading" 1 'no "Ope
 
 # --- a debrief
 MID=flexq-2026-12-01_150000-ab12cd
-debrief() { bare; RUN=$("$PACK" begin debrief "$P" | awk '$1 == "RUN" { print $2 }'); pack; rm "$P/.flexq/context/10-project-brief.md"; "$PACK" untouched "$RUN" "$MID" >/dev/null; }
+debrief() { bare; RUN=$("$PACK" begin debrief "$P" | awk '$1 == "RUN" { print $2 }'); pack; rm "$P/.flexq/context/10-project-brief.md"; "$PACK" untouched "$RUN" "$MID" none >/dev/null; }
 notes() { printf '# Meeting notes\n\n## %s\n\n- Launch moves to February second if the audit slips (turns 3-4)\n' "$MID" >"$P/.flexq/context/20-meeting-notes.md"; }
 debrief; notes; expect "check: a debrief with notes passes without the project brief" 0 "^PASSED$" "$PACK" check "$RUN" "$MID"
 debrief; notes; expect "check: a debrief must name its meeting" 1 "names its meeting" "$PACK" check "$RUN"
@@ -225,34 +225,56 @@ if command -v git >/dev/null 2>&1; then
     repo; echo "draft v1" >"$P/docs/draft.md"; RUN=$("$PACK" begin prepare "$P" | awk '$1 == "RUN" { print $2 }'); pack
     expect "check: an untracked document left alone is fine" 0 "^PASSED$" "$PACK" check "$RUN"
     repo; RUN=$("$PACK" begin prepare "$P" | awk '$1 == "RUN" { print $2 }'); pack
-    expect "check: in a repository a prepare says it compared the project outside" 0 "and the project outside .flexq are as they were" "$PACK" check "$RUN"
+    expect "check: in a repository a prepare says it compared the project outside" 0 "and what Git tracks or would track outside .flexq are as they were" "$PACK" check "$RUN"
     repo; RUN=$("$PACK" begin debrief "$P" | awk '$1 == "RUN" { print $2 }')
-    expect "untouched: nothing changed since begin" 0 "nothing outside .flexq changed" "$PACK" untouched "$RUN" "$MID"
+    expect "untouched: nothing changed since begin" 0 "nothing Git tracks or would track outside .flexq differs" "$PACK" untouched "$RUN" "$MID" none
     echo "- premature edit" >>"$P/docs/status.md"
-    expect "untouched: a document edited before approval" 1 "PROTECTED files outside .flexq changed since this run began: docs/status.md" "$PACK" untouched "$RUN" "$MID"
+    expect "untouched: a document edited before approval" 1 "PROTECTED files outside .flexq changed since this run began: docs/status.md" "$PACK" untouched "$RUN" "$MID" none
     start_debrief() { repo; RUN=$("$PACK" begin debrief "$P" | awk '$1 == "RUN" { print $2 }'); pack; notes; }
     propose() { # a real diff of docs/status.md, saved as the proposal; the document itself is left as it was
         mkdir -p "$P/.flexq/proposals"; cp "$P/docs/status.md" "$P/docs/status.md.keep"; echo "- EU launch moves to 2027-02-02 if the audit slips." >>"$P/docs/status.md"
         (cd "$P" && git diff -- docs/status.md) >"$P/.flexq/proposals/$MID.diff"; mv "$P/docs/status.md.keep" "$P/docs/status.md"
     }
-    start_debrief; propose; "$PACK" untouched "$RUN" "$MID" >/dev/null; (cd "$P" && git apply ".flexq/proposals/$MID.diff")
+    start_debrief; propose; "$PACK" untouched "$RUN" "$MID" proposal >/dev/null; (cd "$P" && git apply ".flexq/proposals/$MID.diff")
     expect "check: a debrief may change documents the user approved" 0 "WARN +the user approved changes outside .flexq: what was applied after the approval is theirs to review" "$PACK" check "$RUN" "$MID" applied
-    start_debrief; propose; "$PACK" untouched "$RUN" "$MID" >/dev/null; (cd "$P" && git apply ".flexq/proposals/$MID.diff"); echo "export const EXTRA = 1;" >>"$P/src/config.ts"; (cd "$P" && git diff -- docs/status.md src/config.ts) >"$P/.flexq/proposals/$MID.diff"
+    start_debrief; propose; "$PACK" untouched "$RUN" "$MID" proposal >/dev/null; (cd "$P" && git apply ".flexq/proposals/$MID.diff"); echo "export const EXTRA = 1;" >>"$P/src/config.ts"; (cd "$P" && git diff -- docs/status.md src/config.ts) >"$P/.flexq/proposals/$MID.diff"
     expect "check: a proposal rewritten after it was shown" 1 "PROTECTED proposals/$MID.diff is not what it was when flexq-pack untouched passed" "$PACK" check "$RUN" "$MID" applied
     start_debrief; mkdir -p "$P/.flexq/proposals"; echo "--- a/docs/status.md" >"$P/.flexq/proposals/$MID.diff"
-    expect "untouched: a proposal that is not a diff is stopped before it is shown" 1 "proposals/$MID.diff is not a unified diff" "$PACK" untouched "$RUN" "$MID"
+    expect "untouched: a proposal that is not a diff is stopped before it is shown" 1 "proposals/$MID.diff is missing or is not a unified diff" "$PACK" untouched "$RUN" "$MID" proposal
     start_debrief; mkdir -p "$P/.flexq/proposals"; printf -- '--- a/docs/status.md\n+++ b/docs/status.md\n@@ -1,3 +1,3 @@\n-old\n+new\n' >"$P/.flexq/proposals/$MID.diff"
-    expect "untouched: a diff whose hunk does not add up" 1 "is not a unified diff" "$PACK" untouched "$RUN" "$MID"
-    start_debrief; propose; "$PACK" untouched "$RUN" "$MID" >/dev/null; echo "+ one more line" >>"$P/.flexq/proposals/$MID.diff"; "$PACK" untouched "$RUN" "$MID" >/dev/null 2>&1
+    expect "untouched: a diff whose hunk does not add up" 1 "is missing or is not a unified diff" "$PACK" untouched "$RUN" "$MID" proposal
+    start_debrief; propose; "$PACK" untouched "$RUN" "$MID" proposal >/dev/null; echo "+ one more line" >>"$P/.flexq/proposals/$MID.diff"; "$PACK" untouched "$RUN" "$MID" proposal >/dev/null 2>&1
     expect "check: running untouched again does not replace the proposal that was shown" 1 "PROTECTED proposals/$MID.diff is not what it was" "$PACK" check "$RUN" "$MID"
-    start_debrief; mkdir -p "$P/.flexq/proposals"; echo "token ghp_0123456789abcdefghijklmnopqrstuvwxyz" >"$P/.flexq/proposals/$OLD.diff"; "$PACK" untouched "$RUN" "$MID" >/dev/null
+    start_debrief; mkdir -p "$P/.flexq/proposals"; echo "token ghp_0123456789abcdefghijklmnopqrstuvwxyz" >"$P/.flexq/proposals/$OLD.diff"; "$PACK" untouched "$RUN" "$MID" none >/dev/null
     expect "check: an old proposal of another call is not this run's to answer for" 0 "^PASSED$" "$PACK" check "$RUN" "$MID"
-    start_debrief; "$PACK" untouched "$RUN" "$MID" >/dev/null; mkdir -p "$P/.flexq/proposals"; (cd "$P" && echo x >>docs/status.md && git diff -- docs/status.md >".flexq/proposals/$MID.diff" && git checkout -q -- docs/status.md)
+    start_debrief; "$PACK" untouched "$RUN" "$MID" none >/dev/null; mkdir -p "$P/.flexq/proposals"; (cd "$P" && echo x >>docs/status.md && git diff -- docs/status.md >".flexq/proposals/$MID.diff" && git checkout -q -- docs/status.md)
     expect "check: a proposal saved after untouched was never shown" 1 "PROTECTED proposals/$MID.diff is not what it was" "$PACK" check "$RUN" "$MID"
     start_debrief; mkdir -p "$P/.flexq/proposals/$MID.diff/x"; echo y >"$P/.flexq/proposals/$MID.diff/x/y"
-    expect "untouched: a folder in place of the proposal" 1 "is not a unified diff" "$PACK" untouched "$RUN" "$MID"
+    expect "untouched: a folder in place of the proposal" 1 "is missing or is not a unified diff" "$PACK" untouched "$RUN" "$MID" proposal
+    start_debrief; mkdir -p "$P/.flexq/proposals"; printf -- 'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n-old\n+new\n' >"$P/.flexq/proposals/$MID.diff"
+    expect "untouched: a diff without a hunk header" 1 "is missing or is not a unified diff" "$PACK" untouched "$RUN" "$MID" proposal
+    start_debrief
+    expect "untouched: proposal was announced and no file was saved" 1 "is missing or is not a unified diff" "$PACK" untouched "$RUN" "$MID" proposal
+    start_debrief; mkdir -p "$P/.flexq/proposals"; echo "left over, not a diff" >"$P/.flexq/proposals/$MID.diff"
+    expect "untouched: an earlier proposal of the same call does not stop a run that proposes nothing" 0 "^OK" "$PACK" untouched "$RUN" "$MID" none
+    expect "check: and that run passes with the earlier copy kept" 0 "^PASSED$" "$PACK" check "$RUN" "$MID"
+    expect "check: applied in a run that proposed nothing" 1 "this run proposed no diff for $MID" "$PACK" check "$RUN" "$MID" applied
+    start_debrief; "$PACK" untouched "$RUN" "$OLD" none >/dev/null
+    expect "check: untouched passed for another call" 1 "untouched passed for $OLD, and this check names $MID" "$PACK" check "$RUN" "$MID"
+    start_debrief; propose; NOGIT="$WORK/nogit$N"; mkdir -p "$NOGIT"
+    for d in /bin /usr/bin /opt/homebrew/bin /usr/local/bin; do for f in "$d"/*; do n=${f##*/}; case "$n" in git | git-*) ;; *) [ -e "$NOGIT/$n" ] || ln -s "$f" "$NOGIT/$n" 2>/dev/null ;; esac; done; done
+    expect "untouched: where Git cannot run the proposal is checked by shape, and that is said" 1 "WARN +Git cannot run here, so only the shape" env PATH="$NOGIT" "$PACK" untouched "$RUN" "$MID" proposal
+    start_debrief; mkdir -p "$P/.flexq/proposals"; echo "not a diff" >"$P/.flexq/proposals/$MID.diff"
+    expect "untouched: where Git cannot run a text that is not a diff is still stopped" 1 "is missing or is not a unified diff" env PATH="$NOGIT" "$PACK" untouched "$RUN" "$MID" proposal
+    start_debrief
+    expect "untouched: the mode is required" 2 "usage: flexq-pack untouched" "$PACK" untouched "$RUN" "$MID"
+    expect "untouched: a meeting id with a glob in it" 2 "usage: flexq-pack untouched" "$PACK" untouched "$RUN" "old*" none
+    expect "untouched: a meeting id followed by a second line" 2 "usage: flexq-pack untouched" "$PACK" untouched "$RUN" "$(printf '%s\n*' "$MID")" none
+    start_debrief; propose; "$PACK" untouched "$RUN" "$MID" proposal >/dev/null; (cd "$P" && git apply ".flexq/proposals/$MID.diff"); chmod 000 "$P/.git/index"
+    if [ "$(id -u)" -ne 0 ]; then expect "check: Git lost after approval is still an error" 1 "could read this project when the run began and cannot now" "$PACK" check "$RUN" "$MID" applied; fi
+    chmod 644 "$P/.git/index"
     start_debrief; propose; echo "+token: ghp_0123456789abcdefghijklmnopqrstuvwxyz" >>"$P/.flexq/proposals/$MID.diff"
-    expect "untouched: a credential in the proposal stops it before it is shown" 1 "possible credential in: proposals/$MID.diff" "$PACK" untouched "$RUN" "$MID"
+    expect "untouched: a credential in the proposal stops it before it is shown" 1 "possible credential in: proposals/$MID.diff" "$PACK" untouched "$RUN" "$MID" proposal
     repo; chmod 000 "$P/.git/config"
     if [ "$(id -u)" -ne 0 ]; then
         expect "begin: a repository Git refuses to read is reported, and the run goes on" 0 "WARN +Git refuses to read this repository" "$PACK" begin prepare "$P"
@@ -265,18 +287,18 @@ if command -v git >/dev/null 2>&1; then
     repo; RUN=$("$PACK" begin prepare "$P" | awk '$1 == "RUN" { print $2 }'); pack; chmod 000 "$P/.git/config"
     if [ "$(id -u)" -ne 0 ]; then expect "check: Git readable at begin and not at the end is an error" 1 "could read this project when the run began and cannot now" "$PACK" check "$RUN"; fi
     chmod 644 "$P/.git/config"
-    start_debrief; "$PACK" untouched "$RUN" "$MID" >/dev/null; echo "- approved change" >>"$P/docs/status.md"
-    expect "check: applied without a saved proposal" 1 "no proposal was saved for $MID" "$PACK" check "$RUN" "$MID" applied
-    start_debrief; "$PACK" untouched "$RUN" "$MID" >/dev/null; (cd "$P" && echo "- committed early" >>docs/status.md && git -c user.name=t -c user.email=t@example.com commit -qam early) >/dev/null 2>&1
+    start_debrief; "$PACK" untouched "$RUN" "$MID" none >/dev/null; echo "- approved change" >>"$P/docs/status.md"
+    expect "check: applied without a saved proposal" 1 "this run proposed no diff for $MID" "$PACK" check "$RUN" "$MID" applied
+    start_debrief; "$PACK" untouched "$RUN" "$MID" none >/dev/null; (cd "$P" && echo "- committed early" >>docs/status.md && git -c user.name=t -c user.email=t@example.com commit -qam early) >/dev/null 2>&1
     expect "check: a commit made without approval" 1 "PROTECTED files outside .flexq changed, and nothing there was approved: a commit" "$PACK" check "$RUN" "$MID"
     repo; RUN=$("$PACK" begin debrief "$P" | awk '$1 == "RUN" { print $2 }'); (cd "$P" && echo "- committed early" >>docs/status.md && git -c user.name=t -c user.email=t@example.com commit -qam early) >/dev/null 2>&1
-    expect "untouched: a commit made before approval" 1 "PROTECTED files outside .flexq changed since this run began" "$PACK" untouched "$RUN" "$MID"
-    start_debrief; "$PACK" untouched "$RUN" "$MID" >/dev/null; echo "- nobody approved this" >>"$P/docs/status.md"
+    expect "untouched: a commit made before approval" 1 "PROTECTED files outside .flexq changed since this run began" "$PACK" untouched "$RUN" "$MID" none
+    start_debrief; "$PACK" untouched "$RUN" "$MID" none >/dev/null; echo "- nobody approved this" >>"$P/docs/status.md"
     expect "check: a debrief that changed a document nobody approved" 1 "PROTECTED files outside .flexq changed, and nothing there was approved: docs/status.md" "$PACK" check "$RUN" "$MID"
     start_debrief; echo "- written while preparing the diff" >>"$P/docs/status.md"
     expect "check: a debrief that never confirmed the project was untouched" 1 "never passed flexq-pack untouched" "$PACK" check "$RUN" "$MID" applied
-    start_debrief; "$PACK" untouched "$RUN" "$MID" >/dev/null
-    expect "check: a debrief that changed nothing outside passes without applied" 0 "and the project outside .flexq are as they were" "$PACK" check "$RUN" "$MID"
+    start_debrief; "$PACK" untouched "$RUN" "$MID" none >/dev/null
+    expect "check: a debrief that changed nothing outside passes without applied" 0 "and what Git tracks or would track outside .flexq are as they were" "$PACK" check "$RUN" "$MID"
     repo; echo "local edit" >>"$P/docs/status.md"; RUN=$("$PACK" begin prepare "$P" | awk '$1 == "RUN" { print $2 }'); pack; (cd "$P" && git add docs/status.md)
     expect "check: staging an already modified document is a change" 1 "PROTECTED files outside .flexq changed" "$PACK" check "$RUN"
     repo; echo "staged edit" >>"$P/docs/status.md"; (cd "$P" && git add docs/status.md); RUN=$("$PACK" begin prepare "$P" | awk '$1 == "RUN" { print $2 }'); pack; echo "more" >>"$P/docs/status.md"; (cd "$P" && git add docs/status.md)
@@ -345,7 +367,7 @@ mkdir -p "$P/docs/architecture/decisions/2026/q4"; echo "deep" >"$P/docs/archite
 expect "hook: a changed document deep in the tree counts" 0 "1 document\(s\) changed since" "$PACK" hook "$P"
 mkdir -p "$P/.github" "$P/node_modules/x" "$P/.claude/worktrees/topic"; echo "policy" >"$P/.github/SECURITY.md"; echo "dep" >"$P/node_modules/x/README.md"; echo "copy" >"$P/.claude/worktrees/topic/README.md"
 expect "hook: a document in a hidden project folder counts, dependencies and agent worktrees do not" 0 "2 document\(s\) changed since" "$PACK" hook "$P"
-debrief; expect "untouched: outside a repository it says it cannot compare" 0 "WARN +this project is not a Git repository" "$PACK" untouched "$RUN" "$MID"
+debrief; expect "untouched: outside a repository it says it cannot compare" 0 "WARN +this project is not a Git repository" "$PACK" untouched "$RUN" "$MID" none
 fresh; printf '## %s\n\n- It also covered %s in passing (turn 2)\n' flexq-2026-11-20_100000-old111 flexq-2026-12-01_150000-ab12cd >"$P/.flexq/context/20-meeting-notes.md"
 expect "hook: a call named only inside another call's notes still has no notes" 0 "^FlexQ: 1 call\(s\) without notes" "$PACK" hook "$P"
 fresh; echo "## flexq-2026-12-01_150000-ab12cd: decisions" >"$P/.flexq/context/20-meeting-notes.md"

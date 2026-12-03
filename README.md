@@ -49,7 +49,8 @@ it ends with a source, nothing that looks like a credential was written, a debri
 citations for its call, and your brief and everything FlexQ keeps in the folder are byte-for-byte what they
 were when the run began. A prepare also has to leave the rest of your repository as Git saw it at the start
 (working tree, index and commits). A debrief saves its proposed changes as a diff, checks that diff before
-you see it (Git can read it, no credential in it, nothing outside the folder touched yet) and keeps it as
+you see it (Git can read it, no credential pattern in it, nothing that Git tracks or would track outside the
+folder differs yet; files Git ignores are not compared, and the end state is compared, not the history) and keeps it as
 shown. What is applied after you approve is yours to review: the check does not compare it.
 
 Where Git refuses to read the repository (some sandboxes), the plugin still works and says so: files outside

@@ -7,9 +7,11 @@
 #   flexq-pack check  <run id> <meeting id> [applied]
 #                                             the same for a debrief of that meeting; "applied" when the user
 #                                             approved changes to documents and they were made
-#   flexq-pack untouched <run id> <meeting id>
-#                                             before a debrief shows its proposal: is the proposal sound, and
-#                                             has anything outside the FlexQ folder changed since begin?
+#   flexq-pack untouched <run id> <meeting id> proposal|none
+#                                             before a debrief shows anything: "proposal" when this run saved
+#                                             proposals/<meeting id>.diff, "none" when it proposes no change.
+#                                             Is the proposal sound, and has anything Git tracks or would
+#                                             track outside the FlexQ folder changed since begin?
 #   flexq-pack check  --files-only [dir]      the files alone, without the record of a run
 #   flexq-pack status [dir]                   age of the context files, calls without notes, documents changed
 #   flexq-pack hook   [dir]                   one line for a session start, or nothing
@@ -205,6 +207,11 @@ cmd_begin() {
     echo "FlexQ folder: $FOLDER"
 }
 
+# A meeting id, whole: nothing before or after it, no second line.
+is_meeting_id() {
+    printf '%s' "$1" | awk -v pat="^($MEETING_ID)\$" 'NR > 1 || $0 !~ pat { bad = 1 } END { exit (NR == 1 && !bad) ? 0 : 1 }'
+}
+
 # The saved proposal of a meeting as a hash ("none" when there is no such file).
 proposal_sha() { # meeting id
     f="$FQ/proposals/$1.diff"
@@ -212,23 +219,31 @@ proposal_sha() { # meeting id
     else echo none; fi
 }
 
-# Does the saved proposal parse as a unified diff? Git reads it from a neutral folder, so the answer does not
-# depend on the project's repository. 0 yes, 1 no, 2 cannot tell (no Git on this machine).
+# Does the saved proposal parse as a unified diff with at least one hunk? Git reads it from a neutral folder, so
+# the answer does not depend on the project's repository; the hunk header is required separately, because Git
+# reports statistics for a file header followed by lines that are not a hunk. 0 yes, 1 no, 2 it has the shape
+# of a diff but Git cannot run here (not installed, or a sandbox stops it), so its hunks were not verified.
 proposal_parses() { # proposal file
     [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ] || return 1
-    command -v git >/dev/null 2>&1 || return 2
+    grep -q '^@@ -[0-9][0-9,]* +[0-9][0-9,]* @@' "$1" || return 1
+    grep -q '^--- ' "$1" && grep -q '^+++ ' "$1" || return 1
+    (cd "${TMPDIR:-/tmp}" && git --version >/dev/null 2>&1) || return 2
     (cd "${TMPDIR:-/tmp}" && git apply --numstat "$1" 2>/dev/null | grep -q .) || return 1
 }
 
-# Looks for credential patterns in what a run writes: the context files, and one proposal when it is named.
-# Reports file names only.
-scan_credentials() { # [proposal path relative to the folder]
-    targets=""
-    [ -d "$FQ/context" ] && targets="context"
-    [ -n "${1:-}" ] && [ -f "$FQ/$1" ] && targets="$targets $1"
-    [ -n "$targets" ] || return 0
-    # shellcheck disable=SC2086
-    hits=$(cd "$FQ" && grep -rlE -e '-----BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{24,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.' $targets 2>/dev/null)
+CREDENTIALS='-----BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{24,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.'
+
+# Looks for credential patterns in what a run writes: the context files, and one proposal when a meeting is
+# named. Paths go to grep as separate arguments. Reports file names only.
+scan_credentials() { # [meeting id]
+    set -- "${1:-}"
+    hits=$(
+        cd "$FQ" || exit 2
+        if [ -n "$1" ] && [ -f "proposals/$1.diff" ]; then set -- context "proposals/$1.diff"; else set -- context; fi
+        [ -d context ] || shift
+        [ "$#" -gt 0 ] || exit 1
+        grep -rlE -e "$CREDENTIALS" "$@" 2>/dev/null
+    )
     code=$?
     if [ "$code" -eq 0 ]; then err "possible credential in: $(printf '%s' "$hits" | tr '\n' ' ')"
     elif [ "$code" -eq 1 ]; then ok "no credential patterns in what this run wrote"
@@ -453,7 +468,7 @@ cmd_check() {
     fi
 
     if [ "$task" = debrief ] && [ -n "$state" ]; then
-        if ! printf '%s' "$meeting" | grep -Eqx "$MEETING_ID"; then
+        if ! is_meeting_id "$meeting"; then
             err "a debrief check names its meeting: flexq-pack check $run <meeting id>"
         elif [ ! -f "$FQ/meetings/$meeting.json" ]; then
             err "meetings/$meeting.json does not exist: that is not a call of this project"
@@ -491,7 +506,7 @@ cmd_check() {
     fi
 
     # Secrets: FlexQ skips a context file that looks like it holds one, and a proposal is shown to the user.
-    if [ "$task" = debrief ] && [ -n "$meeting" ]; then scan_credentials "proposals/$meeting.diff"; else scan_credentials; fi
+    if [ "$task" = debrief ] && is_meeting_id "$meeting"; then scan_credentials "$meeting"; else scan_credentials; fi
 
     if [ -n "$state" ]; then
         before=$ERRORS
@@ -508,24 +523,30 @@ cmd_check() {
         compared="the user's brief and FlexQ's own files"
         git_kind; kind=$?
         baseline=$(awk '$1 == "outside" { print $2 }' "$state")
-        shown=$(awk '$1 == "shown" { print $2; exit }' "$state")
+        # The first "shown" record of the run: the meeting, whether this run proposed a diff, the file's hash.
+        shown=$(awk '$1 == "shown" { print $2, $3, $4; exit }' "$state")
+        shown_meeting=${shown%% *}; rest=${shown#* }; shown_mode=${rest%% *}; shown_sha=${rest#* }
+        readable=yes
+        case "$baseline" in none | unreadable) readable=no ;; esac
         if [ "$task" = debrief ] && [ -z "$shown" ]; then
-            err "this debrief never passed flexq-pack untouched $run <meeting id>: run it before anything is shown or changed outside $FOLDER"
-        elif [ "$task" = debrief ] && [ "$shown" != "$(proposal_sha "$meeting")" ]; then
+            err "this debrief never passed flexq-pack untouched $run <meeting id> proposal|none: run it before anything is shown or changed outside $FOLDER"
+        elif [ "$task" = debrief ] && [ "$shown_meeting" != "$meeting" ]; then
+            err "flexq-pack untouched passed for $shown_meeting, and this check names $meeting: one run debriefs one call"
+        elif [ "$task" = debrief ] && [ "$shown_sha" != "$(proposal_sha "$meeting")" ]; then
             err "PROTECTED proposals/$meeting.diff is not what it was when flexq-pack untouched passed: that is the text the user was shown"
-        elif [ "$task" = debrief ] && [ "$applied" = applied ] && [ "$shown" = none ]; then
-            err "applied was given, but no proposal was saved for $meeting: the user keeps a copy of what was proposed"
+        elif [ "$task" = debrief ] && [ "$applied" = applied ] && [ "$shown_mode" != proposal ]; then
+            err "applied was given, but this run proposed no diff for $meeting: the user keeps a copy of what was proposed"
+        elif [ "$readable" = yes ] && { [ "$kind" -ne 0 ] || ! outside_state >/dev/null; }; then
+            err "PROTECTED Git could read this project when the run began and cannot now, so files outside $FOLDER cannot be compared"
         elif [ "$task" = debrief ] && [ "$applied" = applied ]; then
             warn "the user approved changes outside $FOLDER: what was applied after the approval is theirs to review, this check does not compare it"
         elif [ "$baseline" = none ]; then
             warn "this project is not a Git repository: files outside $FOLDER were not compared"
         elif [ "$baseline" = unreadable ]; then
             warn "Git refused to read this repository when the run began: files outside $FOLDER were not compared"
-        elif [ "$kind" -ne 0 ]; then
-            err "PROTECTED Git could read this project when the run began and cannot now, so files outside $FOLDER cannot be compared"
         elif moved=$(outside_changed "$state"); then
             err "PROTECTED files outside $FOLDER changed, and nothing there was approved: $moved"
-        else compared="$compared and the project outside $FOLDER"; fi
+        else compared="$compared and what Git tracks or would track outside $FOLDER"; fi
         if [ "$ERRORS" -eq "$before" ]; then
             ok "$compared are as they were"
         else
@@ -544,31 +565,39 @@ cmd_check() {
 
 # For a debrief: called after the diff is saved and before anything approved is applied.
 cmd_untouched() {
-    run=${1:-}; meeting=${2:-}
-    case "$run" in '' | *[!0-9a-f]*) die "usage: flexq-pack untouched <run id> <meeting id>" ;; esac
-    printf '%s' "$meeting" | grep -Eqx "$MEETING_ID" || die "usage: flexq-pack untouched <run id> <meeting id>"
+    run=${1:-}; meeting=${2:-}; mode=${3:-}
+    usage="usage: flexq-pack untouched <run id> <meeting id> proposal|none"
+    case "$run" in '' | *[!0-9a-f]*) die "$usage" ;; esac
+    is_meeting_id "$meeting" || die "$usage"
+    case "$mode" in proposal | none) ;; *) die "$usage" ;; esac
     state="$(state_dir)/$run"
     [ -f "$state" ] || { echo "ERROR no record of run $run"; exit 1; }
     FQ=$(sed -n 's/^path //p' "$state"); ROOT=$(dirname "$FQ"); FOLDER=${FQ##*/}
     if [ ! -d "$FQ" ] || [ -L "$FQ" ]; then echo "ERROR PROTECTED the $FOLDER folder of this run is gone or was replaced: $FQ"; exit 1; fi
     refuse_unsafe
     proposal="$FQ/proposals/$meeting.diff"
-    if [ -e "$proposal" ] || [ -L "$proposal" ]; then
+    # The hash is taken first and checked again at the end: the bytes that are recorded are the bytes that
+    # were parsed and scanned, also when another run writes the same file meanwhile.
+    seen=$(proposal_sha "$meeting")
+    if [ "$mode" = proposal ]; then
         proposal_parses "$proposal"; parsed=$?
-        if [ "$parsed" -eq 1 ]; then
-            echo "ERROR proposals/$meeting.diff is not a unified diff that Git can read. Write it again (git diff output, or the same format by hand) before anyone sees it."
+        if [ "$parsed" -eq 2 ]; then
+            echo "WARN  Git cannot run here, so only the shape of proposals/$meeting.diff was checked, not that its hunks apply. Say so in your report."
+        elif [ "$parsed" -ne 0 ]; then
+            echo "ERROR proposals/$meeting.diff is missing or is not a unified diff with hunks that Git can read."
+            echo "      Write it again in the format git diff prints, before anyone sees it."
             exit 1
         fi
-        hits=$(cd "$FQ" && grep -lE -e '-----BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{24,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.' "proposals/$meeting.diff" 2>/dev/null)
-        if [ -n "$hits" ]; then
+        if (cd "$FQ" && grep -qE -e "$CREDENTIALS" "proposals/$meeting.diff" 2>/dev/null); then
             echo "ERROR possible credential in: proposals/$meeting.diff"
             echo "      Do not show the diff as it is: write it again without that line, then run this again."
             exit 1
         fi
     fi
-    # The proposal the user will be shown is fixed by the first successful run of this command: check reads the
-    # first "shown" line of the record, so a later run cannot replace it.
-    record() { echo "shown $(proposal_sha "$meeting")" >>"$state"; }
+    record() {
+        [ "$(proposal_sha "$meeting")" = "$seen" ] || { echo "ERROR proposals/$meeting.diff changed while it was being checked: run this again"; exit 1; }
+        echo "shown $meeting $mode $seen" >>"$state" || { echo "ERROR cannot write the record of run $run"; exit 1; }
+    }
     baseline=$(awk '$1 == "outside" { print $2 }' "$state")
     if [ "$baseline" = none ] || [ "$baseline" = unreadable ]; then
         record
@@ -585,7 +614,7 @@ cmd_untouched() {
         exit 1
     fi
     record
-    echo "OK    nothing outside $FOLDER changed since this run began"
+    echo "OK    nothing Git tracks or would track outside $FOLDER differs from when this run began (files Git ignores are not compared, and the end state is compared, not the history)"
 }
 
 human_age() { # seconds
@@ -673,7 +702,7 @@ case "${1:-}" in
     find) find_project "${2:-.}" || exit 3; printf '%s\t%s\n' "$ROOT" "$FOLDER" ;;
     begin) cmd_begin "${2:-}" "${3:-.}" ;;
     check) cmd_check "${2:-}" "${3:-}" "${4:-}" ;;
-    untouched) cmd_untouched "${2:-}" "${3:-}" ;;
+    untouched) cmd_untouched "${2:-}" "${3:-}" "${4:-}" ;;
     status) cmd_status "${2:-.}" ;;
     hook) cmd_hook "${2:-.}" ;;
     *) die "usage: flexq-pack find|begin|check|untouched|status|hook ..." ;;
