@@ -1,0 +1,17 @@
+{
+  "name": "flexq",
+  "version": "0.1.0",
+  "description": "Prepare for work calls and debrief them from Claude Code: keeps the project facts FlexQ reads during a call exact, sourced and current.",
+  "author": { "name": "FlexQ", "url": "https://flexq.app" },
+  "homepage": "https://flexq.app",
+  "license": "MIT",
+  "keywords": ["meetings", "calls", "context", "flexq"],
+  "userConfig": {
+    "session_status": {
+      "type": "boolean",
+      "title": "Session start reminder",
+      "description": "In a FlexQ project, tell Claude at session start when a call has no notes yet or the call context is out of date. Silent otherwise.",
+      "default": true
+    }
+  }
+}

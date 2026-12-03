@@ -1,0 +1,17 @@
+{
+  "description": "FlexQ: one line at session start when a call has no notes or the call context is out of date",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/scripts/session-start",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

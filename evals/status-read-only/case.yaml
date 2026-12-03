@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: status-read-only
+description: Status reports the call without notes and writes nothing
+runs: 1
+context:
+  scaffold_script: scaffold.sh

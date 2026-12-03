@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 1,
+  "projectId": "3f6c1f0e-8a52-4a9e-9d0b-5b1f2c7a9e11",
+  "id": "flexq-2026-12-01_150000-ab12cd",
+  "startedAt": 1796137200000,
+  "endedAt": 1796137400000,
+  "profile": "meeting",
+  "language": "en",
+  "endReason": "stopped",
+  "title": "Launch date with finance",
+  "summary": "Discussed the EU launch date, reconciliation tolerance and the nightly run time.",
+  "summaryState": "ready",
+  "summaryProvenance": "generated-from-transcript",
+  "turns": [
+    {
+      "id": "1",
+      "speaker": "them",
+      "text": "Ines here. The auditors told us they may slip by a week.",
+      "ts": 1796137200000
+    },
+    {
+      "id": "2",
+      "speaker": "you",
+      "text": "Then the EU launch cannot stay on January nineteenth.",
+      "ts": 1796137220000
+    },
+    {
+      "id": "3",
+      "speaker": "them",
+      "text": "Agreed. If the audit slips, we launch on February second. If it does not slip, we keep the nineteenth.",
+      "ts": 1796137240000
+    },
+    {
+      "id": "4",
+      "speaker": "you",
+      "text": "Fine, decided. One more thing: finance asked to widen the reconciliation tolerance.",
+      "ts": 1796137260000
+    },
+    {
+      "id": "5",
+      "speaker": "them",
+      "text": "Yes, one cent per batch instead of half a cent. We decided that with the processor last week.",
+      "ts": 1796137280000
+    },
+    {
+      "id": "6",
+      "speaker": "you",
+      "text": "Okay, one cent. Dev will send you the tolerance report by Friday.",
+      "ts": 1796137300000
+    },
+    {
+      "id": "7",
+      "speaker": "them",
+      "text": "Should we also move the nightly run to one in the morning?",
+      "ts": 1796137320000
+    },
+    {
+      "id": "8",
+      "speaker": "you",
+      "text": "Not decided yet, let us look at it after the launch.",
+      "ts": 1796137340000
+    },
+    {
+      "id": "9",
+      "speaker": "them",
+      "text": "Who signs off the sandbox access for the EU entity?",
+      "ts": 1796137360000
+    },
+    {
+      "id": "10",
+      "speaker": "you",
+      "text": "I do not know yet, I will find out.",
+      "ts": 1796137380000
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "name": "flexq",
+  "description": "FlexQ plugin for Claude Code: prepare for work calls and debrief them.",
+  "owner": {
+    "name": "FlexQ",
+    "url": "https://flexq.app"
+  },
+  "plugins": [
+    {
+      "name": "flexq",
+      "source": "./",
+      "description": "Prepare for work calls and debrief them from Claude Code, for the FlexQ live call assistant.",
+      "category": "productivity",
+      "homepage": "https://flexq.app"
+    }
+  ]
+}
