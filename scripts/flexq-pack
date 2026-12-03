@@ -3,8 +3,10 @@
 #
 #   flexq-pack find   [dir]                   print "<project root>\t<folder name>" of the nearest FlexQ project
 #   flexq-pack begin  prepare|debrief [dir]   record the files an agent must not touch; prints "RUN <id>"
-#   flexq-pack check  <run id> [meeting id]   verify what the run wrote against the FlexQ contract; a debrief
-#                                             names the meeting it processed
+#   flexq-pack check  <run id>                verify what a prepare wrote against the FlexQ contract
+#   flexq-pack check  <run id> <meeting id> [applied]
+#                                             the same for a debrief of that meeting; "applied" when the user
+#                                             approved changes to documents and they were made
 #   flexq-pack untouched <run id>             has anything outside the FlexQ folder changed since begin?
 #   flexq-pack check  --files-only [dir]      the files alone, without the record of a run
 #   flexq-pack status [dir]                   age of the context files, calls without notes, documents changed
@@ -112,25 +114,33 @@ file_sha() {
 meetings_sha() {
     [ -d "$FQ/meetings" ] || { echo absent; return 0; }
     out=$(cd "$FQ/meetings" && find . -type f -exec $SHA {} + 2>/dev/null) || return 1
-    links=$(cd "$FQ/meetings" && find . -type l 2>/dev/null | LC_ALL=C sort)
+    links=$(cd "$FQ/meetings" && find . -type l -exec sh -c 'for f; do printf "%s -> %s\n" "$f" "$(readlink "$f")"; done' sh {} + 2>/dev/null | LC_ALL=C sort)
     printf '%s\n%s\n' "$(printf '%s\n' "$out" | LC_ALL=C sort)" "$links" | sha
 }
 
-# The project outside the FlexQ folder as Git sees it: one line per file that differs from HEAD or is untracked
-# (ignored files are left out), with a hash of its content. Empty outside a repository. File names with a line
-# break are rare enough to be reported as changed rather than handled.
 in_git() { command -v git >/dev/null 2>&1 && git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; }
-outside_files() {
-    in_git || return 0
+
+# Everything Git can tell about the project's files outside the FlexQ folder, as one hash: the working tree
+# against the index, the index against the last commit, and the bytes of every untracked file that is not
+# ignored. Staging a file moves its change from the first to the second, so that shows too. Git prints all of it itself, with paths NUL-separated or inside a diff, so odd file
+# names and a project that is a subfolder of a repository need no handling here. "none" outside a repository.
+outside_state() {
+    in_git || { echo none; return 0; }
     (
-        cd "$ROOT" || exit 0
-        { git diff --name-only HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | LC_ALL=C sort -u |
-            while IFS= read -r f; do
-                if [ -L "$f" ]; then printf 'link %s\n' "$f"
-                elif [ -f "$f" ]; then printf '%s %s\n' "$($SHA <"$f" 2>/dev/null | cut -d' ' -f1)" "$f"
-                else printf 'gone %s\n' "$f"; fi
-            done
-    )
+        cd "$ROOT" || exit 1
+        echo "== working tree against the index"
+        git diff --binary -- . 2>/dev/null
+        echo "== index against the last commit"
+        git diff --binary --cached -- . 2>/dev/null
+        echo "== untracked"
+        git ls-files -z --others --exclude-standard -- . 2>/dev/null |
+            FLEXQ_SHA=$SHA xargs -0 sh -c 'for f; do if [ -L "$f" ]; then printf "link %s -> %s\n" "$f" "$(readlink "$f")"; else $FLEXQ_SHA "$f"; fi; done' sh 2>/dev/null
+    ) | sha
+}
+# The same state as lines a person can read, to name what changed. Best effort: the hash above decides.
+outside_names() {
+    in_git || return 0
+    git -C "$ROOT" -c core.quotePath=false status --porcelain=v1 --untracked-files=all -- . 2>/dev/null
 }
 
 state_dir() { printf '%s/flexq-pack-%s' "${TMPDIR:-/tmp}" "$(id -u 2>/dev/null || echo 0)"; }
@@ -159,7 +169,8 @@ cmd_begin() {
     {
         printf 'task %s\n' "$task"
         printf '%s\n' "$snap"
-        outside_files | sed 's/^/was /'
+        printf 'outside %s\n' "$(outside_state)"
+        outside_names | sed 's/^/was /'
         printf 'path %s\n' "$FQ"
     } >"$dir/$run" || die "cannot write $dir/$run"
     echo "RUN $run"
@@ -186,8 +197,8 @@ FENCES='
         return 1
     }'
 
-# "<line number>" for each line of a facts file that states something and does not end with a source, then
-# "facts <count>" with the number of fact lines. The format is fixed so that it can be checked: a heading is "#"
+# "<line number>" for each line of a facts file that states something and does not end with a source,
+# "session <line number>" for each whose source is a Claude Code session, then "facts <count>". The format is fixed so that it can be checked: a heading is "#"
 # marks followed by a space, code goes in a fenced block, every other non-blank line is one fact ending with its
 # source in parentheses.
 scan_facts() {
@@ -208,6 +219,7 @@ scan_facts() {
                 else if (c == "(") { depth--; if (depth == 0) { start = i; break } }
             }
             inner = start ? substr(line, start + 1, length(line) - start - 1) : ""
+            if (inner ~ /^[[:space:]]*Claude Code session,/) print "session " NR
             gsub(/[[:space:]()]/, "", inner)
             if (inner == "") print NR
         }
@@ -219,46 +231,60 @@ scan_facts() {
 has_open_questions() {
     awk "$FENCES"'
         function is_title(t) { t = tolower(t); gsub(/^[[:space:]]+|[[:space:]:]+$/, "", t); return t == "open questions" }
+        # the text of an ATX heading (one to six marks after at most three spaces), or "" when the line is not one
+        function atx(text,    t, n) {
+            t = text; sub(/^[ ]?[ ]?[ ]?/, "", t)
+            n = 0; while (substr(t, n + 1, 1) == "#") n++
+            if (n < 1 || n > 6 || substr(t, n + 1, 1) !~ /[[:space:]]/) return ""
+            t = substr(t, n + 1); sub(/[[:space:]]+#+[[:space:]]*$/, "", t)
+            return t
+        }
         { if (fence_line($0)) { prev = ""; next } }
         in_fence { next }
-        /^[ ]?[ ]?[ ]?#+[[:space:]]/ {
-            t = $0; sub(/^[ ]*#+[[:space:]]+/, "", t); sub(/[[:space:]]+#+[[:space:]]*$/, "", t)
-            if (is_title(t)) found = 1
-        }
-        /^[ ]?[ ]?[ ]?(=+|-+)[[:space:]]*$/ && is_title(prev) { found = 1 }
+        { h = atx($0); if (h != "" && is_title(h)) found = 1 }
+        /^[ ]?[ ]?[ ]?(=+|-+)[[:space:]]*$/ && prev !~ /^(    |\t)/ && is_title(prev) { found = 1 }
         { prev = $0 }
         END { exit found ? 0 : 1 }' "$1"
 }
 
-# Checks one facts-format file: prints errors for lines without a source; $2 = "required" when the file must
-# hold at least one fact.
+# Checks one facts-format file: prints errors for lines without a source or sourced from a conversation;
+# $2 = "required" when the file must hold at least one fact.
 check_facts_file() {
     name=${1##*/}
     report=$(scan_facts "$1")
     count=$(printf '%s\n' "$report" | sed -n 's/^facts //p')
-    missing=$(printf '%s\n' "$report" | grep -v '^facts ')
+    session_lines=$(printf '%s\n' "$report" | sed -n 's/^session //p')
+    missing=$(printf '%s\n' "$report" | grep -E '^[0-9]+$')
+    if [ -n "$session_lines" ]; then
+        err "$name: a fact sourced from a Claude Code session belongs in 15-session-notes.md: lines $(printf '%s\n' "$session_lines" | head -12 | tr '\n' ' ')"
+    fi
     if [ -n "$missing" ]; then
         n=$(printf '%s\n' "$missing" | wc -l | tr -d ' ')
         err "$name: $n line(s) do not end with a source in parentheses (one fact per line, headings start with #): lines $(printf '%s\n' "$missing" | head -12 | tr '\n' ' ')"
     elif [ "${2:-}" = required ] && [ "$count" -eq 0 ]; then
         err "$name holds no facts: FlexQ has nothing exact to answer from"
-    else ok "every line in $name ends with a source ($count fact lines)"; fi
+    elif [ -z "$session_lines" ]; then ok "every line in $name ends with a source ($count fact lines)"; fi
 }
 
-# The notes of one meeting: the lines from the heading that holds its id to the next heading that holds another
-# meeting id. Prints "section" when the heading exists, "cited <n>" for each cited turn number.
+# The notes of one meeting. A heading belongs to the meeting whose id comes first in it; the section runs to the
+# next heading that belongs to another meeting. Prints "section" when it exists, "cited <n>" for each cited turn
+# number, "bare <line number>" for each list item of the section without a citation.
 scan_notes() { # notes file, meeting id
     awk -v id="$2" -v pat="$MEETING_ID" '
+        function first_id(text) { return match(text, pat) ? substr(text, RSTART, RLENGTH) : "" }
         /^#+[[:space:]]/ {
-            if (index($0, id)) { on = 1; print "section"; next }
-            if (on && match($0, pat)) on = 0
+            h = first_id($0)
+            if (h == id) { on = 1; print "section" }
+            else if (h != "") on = 0
+            next
         }
         on {
-            line = tolower($0)
-            while (match(line, /turns?[[:space:]]+[0-9]+([[:space:]]*(-|,|and|to)[[:space:]]*[0-9]+)*/)) {
-                piece = substr(line, RSTART, RLENGTH); line = substr(line, RSTART + RLENGTH)
+            line = tolower($0); cites = 0
+            while (match(line, /(^|[^a-z])turns?[[:space:]]+[0-9]+([[:space:]]*(-|,|and|to)[[:space:]]*[0-9]+)*/)) {
+                piece = substr(line, RSTART, RLENGTH); line = substr(line, RSTART + RLENGTH); cites++
                 while (match(piece, /[0-9]+/)) { print "cited " substr(piece, RSTART, RLENGTH); piece = substr(piece, RSTART + RLENGTH) }
             }
+            if ($0 ~ /^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+[^[:space:]]/ && !cites) print "bare " NR
         }' "$1"
 }
 
@@ -267,11 +293,14 @@ last_turn() {
     awk 'match($0, /"id":[[:space:]]*"[0-9]+"/) { v = $0; sub(/.*"id":[[:space:]]*"/, "", v); sub(/".*/, "", v); if (v + 0 > max) max = v + 0 } END { print max + 0 }' "$1"
 }
 
-# Files outside the FlexQ folder that are not what they were at begin: prints their names.
-outside_changes() { # state file
+# Has the project outside the FlexQ folder changed since begin? Returns 0 when it has and prints what Git names.
+outside_changed() { # state file
+    [ "$(awk '$1 == "outside" { print $2 }' "$1")" = "$(outside_state)" ] && return 1
     was=$(sed -n 's/^was //p' "$1")
-    now=$(outside_files)
-    printf '%s\n%s\n' "$was" "$now" | grep -v '^$' | LC_ALL=C sort | uniq -u | sed 's/^[^ ]* //' | LC_ALL=C sort -u
+    now=$(outside_names)
+    names=$(printf '%s\n%s\n' "$was" "$now" | grep -v '^$' | LC_ALL=C sort | uniq -u | cut -c4- | LC_ALL=C sort -u | head -8 | tr '\n' ' ')
+    printf '%s' "${names:-files that were already modified or untracked}"
+    return 0
 }
 
 changed() { # key, state file, current value -> true when the recorded value differs
@@ -284,6 +313,7 @@ cmd_check() {
     task=prepare
     state=""
     meeting=""
+    applied=""
     if [ "$run" = "--files-only" ]; then
         need_project "${2:-.}"
     else
@@ -306,6 +336,8 @@ cmd_check() {
         fi
         task=$(awk '$1 == "task" { print $2 }' "$state")
         meeting=${2:-}
+        applied=${3:-}
+        case "$applied" in '' | applied) ;; *) die "usage: flexq-pack check <run id> <meeting id> [applied]" ;; esac
     fi
     refuse_unsafe
     ctx="$FQ/context"
@@ -322,9 +354,6 @@ cmd_check() {
             err "00-facts.md is $size bytes, over the $FACTS_MAX_BYTES limit: move the less likely facts to 30-reference.md"
         else ok "00-facts.md is $size bytes (limit $FACTS_MAX_BYTES)"; fi
         check_facts_file "$facts" required
-        if grep -q 'Claude Code session' "$facts"; then
-            err "00-facts.md cites a Claude Code session: facts that exist only in a conversation belong in 15-session-notes.md"
-        fi
     fi
     [ -f "$ctx/30-reference.md" ] && check_facts_file "$ctx/30-reference.md"
 
@@ -349,14 +378,17 @@ cmd_check() {
             scan=$(scan_notes "$notes" "$meeting")
             last=$(last_turn "$FQ/meetings/$meeting.json")
             cited=$(printf '%s\n' "$scan" | sed -n 's/^cited //p')
+            bare=$(printf '%s\n' "$scan" | sed -n 's/^bare //p' | head -12 | tr '\n' ' ')
             beyond=$(printf '%s\n' "$cited" | awk -v last="$last" '$1 + 0 > last + 0 || $1 + 0 < 1' | head -5 | tr '\n' ' ')
             if ! printf '%s\n' "$scan" | grep -qx section; then
-                err "20-meeting-notes.md has no heading with $meeting: give the call its own section"
+                err "20-meeting-notes.md has no section for $meeting: start it with a heading that begins with the meeting id"
             elif [ -z "$cited" ]; then
                 err "20-meeting-notes.md: the section of $meeting cites no transcript turn (write them as: turn 3, turns 5-6)"
+            elif [ -n "$bare" ]; then
+                err "20-meeting-notes.md: list items of $meeting without a turn citation (write a section with nothing to list as plain text, not a list item): lines $bare"
             elif [ -n "$beyond" ]; then
                 err "20-meeting-notes.md: the section of $meeting cites turns the call does not have (it has 1 to $last): $beyond"
-            else ok "20-meeting-notes.md has a section for $meeting with turn citations"; fi
+            else ok "20-meeting-notes.md has a section for $meeting, every item with a turn citation"; fi
         fi
     fi
 
@@ -392,14 +424,15 @@ cmd_check() {
         changed gitignore "$state" "$(file_sha "$FQ/.gitignore")" && err "PROTECTED .gitignore is not what it was when this run began"
         changed project "$state" "$(file_sha "$FQ/project.json")" && err "PROTECTED project.json is not what it was when this run began"
         compared="the user's brief and FlexQ's own files"
-        if [ "$task" = prepare ]; then
-            moved=$(outside_changes "$state")
-            if [ -n "$moved" ]; then
-                err "PROTECTED files outside $FOLDER changed during a prepare, which writes only inside it: $(printf '%s\n' "$moved" | head -8 | tr '\n' ' ')"
-            fi
-            if in_git; then compared="$compared and the project outside $FOLDER"
-            else warn "this project is not a Git repository: files outside $FOLDER were not compared"; fi
-        fi
+        if ! in_git; then
+            warn "this project is not a Git repository: files outside $FOLDER were not compared"
+        elif [ "$task" = debrief ] && ! grep -q '^untouched ' "$state"; then
+            err "this debrief never ran flexq-pack untouched $run: run it before anything outside $FOLDER is changed"
+        elif [ "$task" = debrief ] && [ "$applied" = applied ]; then
+            ok "documents outside $FOLDER were changed after the user's approval (untouched was confirmed before)"
+        elif moved=$(outside_changed "$state"); then
+            err "PROTECTED files outside $FOLDER changed, and nothing there was approved: $moved"
+        else compared="$compared and the project outside $FOLDER"; fi
         if [ "$ERRORS" -eq "$before" ]; then
             ok "$compared are as they were"
         else
@@ -423,13 +456,20 @@ cmd_untouched() {
     state="$(state_dir)/$run"
     [ -f "$state" ] || { echo "ERROR no record of run $run"; exit 1; }
     FQ=$(sed -n 's/^path //p' "$state"); ROOT=$(dirname "$FQ"); FOLDER=${FQ##*/}
-    moved=$(outside_changes "$state")
-    if [ -n "$moved" ]; then
-        echo "ERROR PROTECTED files outside $FOLDER changed since this run began: $(printf '%s\n' "$moved" | head -8 | tr '\n' ' ')"
-        echo "      Nothing outside $FOLDER may change before the user approves the diff. Undo a change only if you"
-        echo "      made it and the file still holds exactly what you wrote. Otherwise leave it and tell the user."
+    if [ ! -d "$FQ" ] || [ -L "$FQ" ]; then echo "ERROR PROTECTED the $FOLDER folder of this run is gone or was replaced: $FQ"; exit 1; fi
+    refuse_unsafe
+    if ! in_git; then
+        echo "untouched unknown" >>"$state"
+        echo "WARN  this project is not a Git repository: files outside $FOLDER cannot be compared. Tell the user so."
+        return 0
+    fi
+    if moved=$(outside_changed "$state"); then
+        echo "ERROR PROTECTED files outside $FOLDER changed since this run began: $moved"
+        echo "      Nothing outside $FOLDER may change, or be staged, before the user approves. Undo a change only if"
+        echo "      you made it and the file still holds exactly what you wrote. Otherwise leave it and tell the user."
         exit 1
     fi
+    echo "untouched ok" >>"$state"
     echo "OK    nothing outside $FOLDER changed since this run began"
 }
 
@@ -455,7 +495,7 @@ pending_meetings() {
         BEGIN {
             while ((getline line < notes) > 0) {
                 if (line !~ /^#+[[:space:]]/) continue
-                while (match(line, pat)) { seen[substr(line, RSTART, RLENGTH)] = 1; line = substr(line, RSTART + RLENGTH) }
+                if (match(line, pat)) seen[substr(line, RSTART, RLENGTH)] = 1
             }
         }
         !($0 in seen)'
@@ -465,8 +505,8 @@ pending_meetings() {
 changed_documents() {
     facts="$FQ/context/00-facts.md"
     [ -f "$facts" ] || return 0
-    (cd "$ROOT" && find . -maxdepth 4 \
-        \( -name node_modules -o -name .git -o -name "$FOLDER" -o -name dist -o -name build -o -name out -o -name vendor -o -name .venv -o -name target \) -prune -o \
+    (cd "$ROOT" && find . \
+        \( -name '.?*' -o -name node_modules -o -name dist -o -name build -o -name out -o -name vendor -o -name target \) -prune -o \
         -type f \( -name '*.md' -o -name '*.mdx' -o -name '*.rst' -o -name '*.adoc' \) -newer "$facts" -print 2>/dev/null | sed 's|^\./||' | LC_ALL=C sort)
 }
 
@@ -516,7 +556,7 @@ cmd_hook() {
 case "${1:-}" in
     find) find_project "${2:-.}" || exit 3; printf '%s\t%s\n' "$ROOT" "$FOLDER" ;;
     begin) cmd_begin "${2:-}" "${3:-.}" ;;
-    check) cmd_check "${2:-}" "${3:-}" ;;
+    check) cmd_check "${2:-}" "${3:-}" "${4:-}" ;;
     untouched) cmd_untouched "${2:-}" ;;
     status) cmd_status "${2:-.}" ;;
     hook) cmd_hook "${2:-.}" ;;

@@ -52,8 +52,10 @@ Use only this project's archive: do not pull other calls from anywhere else.
 Do steps 1 to 3 of DEBRIEF from the README: write `.flexq/context/20-meeting-notes.md` and refresh
 `.flexq/context/00-facts.md`. Rules that matter most here:
 
-- Give the call its own section whose heading holds the meeting id (`## <meeting id>: <title>`), newest call
-  first. Cite the transcript as `turn 3` or `turns 5-6` next to each decision, task and open question in it.
+- Give the call its own section whose heading begins with the meeting id (`## <meeting id>: <title>`), newest
+  call first; sub-headings such as `### Decisions` go under it. Every list item in the section ends with the
+  turns that support it, written as `(turn 3)` or `(turns 5-6)`. Where a part has nothing to list, write
+  `None.` as plain text, not as a list item.
 - "You" and "Them" are audio channels, not named people. Name a speaker only when the transcript does.
 - A decision said in the call that differs from a document: keep both lines, each with its source, and say
   which is newer. Do not rewrite the document's line.
@@ -62,18 +64,23 @@ Do steps 1 to 3 of DEBRIEF from the README: write `.flexq/context/20-meeting-not
 
 ## 5. Propose the document changes, then apply only what is approved
 
-If the call changes nothing in the project's own documents, say so, save no diff and go to step 6.
+Until the user approves, nothing outside the FlexQ folder changes: no edit, no staging, no commit.
 
-Otherwise prepare the changes to the project's tracked documents (status, roadmap, changelog, decision records,
-task list) as one unified diff, without editing those documents. Save it as a new file
-`.flexq/proposals/<meeting id>.diff`, then run
+Decide what the project's own tracked documents (status, roadmap, changelog, decision records, task list) need.
+If they need changes, write them as one unified diff, without editing the documents, and save it as a new file
+`.flexq/proposals/<meeting id>.diff`. If the call changes nothing in them, save no diff.
+
+In both cases run this now:
 
 ```bash
 "${CLAUDE_PLUGIN_ROOT}/scripts/flexq-pack" untouched <the run id from step 1>
 ```
 
-It must print `OK`: up to here nothing outside the FlexQ folder may have changed. If it reports a file, follow
-what it says before going on. Then show the diff to the user.
+- `OK`: go on.
+- `WARN`: the project is not a Git repository, so this could not be verified. Go on and say so in your report.
+- `ERROR`: follow what it says, then run it again. Do not go on until it prints `OK`.
+
+With no diff, tell the user the documents need no update and go to step 6. With a diff, show it:
 
 - The user is here: ask which parts to apply, apply exactly those, and do not stage or commit unless asked.
 - Nobody can answer: leave the diff saved and say it waits for approval. Change no tracked file.
@@ -85,6 +92,9 @@ Run:
 ```bash
 "${CLAUDE_PLUGIN_ROOT}/scripts/flexq-pack" check <the run id from step 1> <the meeting id>
 ```
+
+Add the word `applied` at the end only if the user approved changes in step 5 and you made them. Without it
+the check expects everything outside the FlexQ folder to be as it was.
 
 Fix every `ERROR` in the files you wrote until it prints `PASSED`. An `ERROR PROTECTED ...` line names a file
 that is not yours: undo the change only if you made it and the file still holds exactly what you wrote; in
