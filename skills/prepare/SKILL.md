@@ -24,7 +24,8 @@ Run:
 - Exit code 3: this directory is not a FlexQ project. Give the user the two lines it printed and stop.
   Do not create the folder yourself: FlexQ registers a project when the user picks its folder in the app.
 - Exit code 4: the folder is not safe to use. Give the user what it printed and stop.
-- Otherwise it prints `RUN <id>`, the project root and the name of the FlexQ folder (usually `.flexq`).
+- Any other exit code that is not 0, or no `RUN <id>` line: give the user what it printed and stop. Write nothing.
+- Exit code 0: it prints `RUN <id>`, the project root and the name of the FlexQ folder (usually `.flexq`).
   Keep the id for step 5, and use that folder name wherever these instructions say `.flexq`.
 
 ## 2. Read the contract
@@ -52,7 +53,7 @@ Do every step of PREPARE from the README. In addition:
 
 - **Keep the facts file checkable.** In `00-facts.md` a heading is `#` marks followed by a space, a code sample
   goes in a fenced block, and every other line is one fact ending with its source in parentheses. No tables, no
-  wrapped lines, no closing notes without a source.
+  wrapped lines, no closing notes without a source. `30-reference.md`, when you need it, has the same format.
 - **Order by the call.** In `00-facts.md` put the headings that answer the call's questions first. The model
   that reads this file during the call favors what comes first.
 - **Say what the documents do not say.** List the questions this call is likely to raise that no source
