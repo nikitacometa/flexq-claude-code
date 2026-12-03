@@ -44,9 +44,13 @@ Everything goes into `.flexq/`, which FlexQ keeps out of Git.
 The rules for these files live in `.flexq/README.md`, which FlexQ writes. The skills read it on every run, so the
 plugin follows the contract of the FlexQ version you have installed.
 
-Before the agent reports, it runs a check (`scripts/flexq-pack check`): the facts file is under 12 KB, every fact
-line ends with a source, nothing that looks like a credential was written, and your brief, the meeting archive
-and FlexQ's own files are byte-for-byte what they were before the run.
+Before the agent reports, it runs a check (`scripts/flexq-pack`): the facts file is under 12 KB, every line of
+it ends with a source, nothing that looks like a credential was written, and your brief, the meeting archive
+and FlexQ's own files are byte-for-byte what they were when the run began. If one of them changed and the agent
+did not change it (you typed a new goal in FlexQ meanwhile), it tells you instead of undoing your edit.
+
+The plugin refuses a `.flexq` folder that is committed to the repository: FlexQ never tracks its folder, so one
+that arrives with a clone is not FlexQ's and its instructions are not followed.
 
 Documents in the repository are changed only in a debrief, and only the parts you approve.
 

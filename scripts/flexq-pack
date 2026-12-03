@@ -1,40 +1,55 @@
 #!/bin/sh
 # flexq-pack: deterministic checks for a FlexQ project folder (.flexq/).
 #
-#   flexq-pack find   [dir]   print "<project root>\t<folder name>" of the nearest FlexQ project, exit 3 if none
-#   flexq-pack begin  [dir]   remember the files an agent must not touch (run before writing anything)
-#   flexq-pack check  [dir]   verify the context files against the FlexQ contract (run after writing)
-#   flexq-pack status [dir]   age of the context files, calls without notes, documents changed since
-#   flexq-pack hook   [dir]   one line for a session start, or nothing when there is nothing to say
+#   flexq-pack find   [dir]                   print "<project root>\t<folder name>" of the nearest FlexQ project
+#   flexq-pack begin  prepare|debrief [dir]   record the files an agent must not touch; prints "RUN <id>"
+#   flexq-pack check  <run id> [dir]          verify what the run wrote against the FlexQ contract
+#   flexq-pack check  --files-only [dir]      the same without the record of a run (protected files not checked)
+#   flexq-pack status [dir]                   age of the context files, calls without notes, documents changed
+#   flexq-pack hook   [dir]                   one line for a session start, or nothing
 #
-# POSIX sh and awk only: no node, no python. Exit codes: 0 ok, 1 contract violations, 2 usage, 3 no project.
+# POSIX sh and awk only: no node, no python.
+# Exit codes: 0 ok, 1 contract violations, 2 usage or internal error, 3 no project, 4 a project that is unsafe.
 
 set -u
 
 FACTS_MAX_BYTES=12288
 BRIEF_MAX_BYTES=3072
 STALE_AFTER_SECONDS=86400
+MEETING_ID='flexq-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9](-[A-Za-z0-9]+)?'
 
 die() { printf '%s\n' "$*" >&2; exit 2; }
 
-sha() {
-    if command -v shasum >/dev/null 2>&1; then shasum -a 256 | cut -d' ' -f1
-    elif command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d' ' -f1
-    else cksum | tr ' ' '-'; fi
-}
+if command -v shasum >/dev/null 2>&1; then SHA='shasum -a 256'
+elif command -v sha256sum >/dev/null 2>&1; then SHA='sha256sum'
+else SHA='cksum'; fi
+sha() { $SHA | cut -d' ' -f1; }
 
-mtime() { stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null || echo 0; }
+# GNU stat reads `-f` as "file system", so the flavor is chosen once, not by falling through.
+if stat -c %Y / >/dev/null 2>&1; then mtime_raw() { stat -c %Y "$1" 2>/dev/null; }
+else mtime_raw() { stat -f %m "$1" 2>/dev/null; }; fi
+mtime() {
+    v=$(mtime_raw "$1") || v=0
+    case "$v" in '' | *[!0-9]*) v=0 ;; esac
+    echo "$v"
+}
 bytes() { wc -c <"$1" | tr -d ' '; }
 
-# The nearest ancestor that holds a FlexQ folder. FlexQ keeps an existing folder's spelling (.flexq, .FlexQ ...),
-# so the name is matched without regard to case and reported as found.
+# A FlexQ project folder: named .flexq in any capitalization (FlexQ keeps an existing folder's spelling), a real
+# directory, holding the two files FlexQ writes when the user picks the project. A bare folder of that name
+# (some tool's data folder in a home directory, for one) is not a project.
+is_project_folder() {
+    [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/project.json" ] && [ ! -L "$1/project.json" ] \
+        && [ -f "$1/README.md" ] && [ ! -L "$1/README.md" ]
+}
+
 find_project() {
     dir=$(cd "${1:-.}" 2>/dev/null && pwd -P) || return 3
     while :; do
         for entry in "$dir"/.[Ff][Ll][Ee][Xx][Qq]; do
-            if [ -d "$entry" ] && [ ! -L "$entry" ]; then
+            if is_project_folder "$entry"; then
                 ROOT=$dir
-                FOLDER=$(basename "$entry")
+                FOLDER=${entry##*/}
                 FQ=$entry
                 return 0
             fi
@@ -46,32 +61,73 @@ find_project() {
 
 need_project() {
     find_project "${1:-.}" || {
-        echo "No FlexQ project here: no .flexq folder in this directory or above it."
+        echo "No FlexQ project here: no .flexq folder with FlexQ's files in this directory or above it."
         echo "Open FlexQ, choose Work meeting, pick this folder as the project, then run this again."
         exit 3
     }
 }
 
-state_file() { printf '%s/flexq-pack-%s.state' "${TMPDIR:-/tmp}" "$(printf '%s' "$FQ" | sha | cut -c1-16)"; }
+# FlexQ's folder is private and ignored by Git. One that arrives with a repository was planted there, and its
+# README must not be taken for FlexQ's instructions. Also refuses links that would lead a write out of the folder.
+refuse_unsafe() {
+    if command -v git >/dev/null 2>&1 && git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        tracked=$(git -C "$ROOT" ls-files -- "$FOLDER" 2>/dev/null | head -1)
+        if [ -n "$tracked" ]; then
+            echo "The $FOLDER folder is committed to this repository ($tracked). FlexQ never tracks its folder, so its"
+            echo "contents came with the repository and are not FlexQ's. Nothing was read or written. Tell the user."
+            exit 4
+        fi
+    fi
+    for p in "$FQ/context" "$FQ/meetings" "$FQ/proposals" "$FQ"/context/*; do
+        if [ -L "$p" ]; then
+            echo "$FOLDER/${p#"$FQ"/} is a symbolic link: writing through it could leave the FlexQ folder."
+            echo "Nothing was written. Tell the user."
+            exit 4
+        fi
+    done
+}
 
-file_sha() { if [ -f "$1" ] && [ ! -L "$1" ]; then sha <"$1"; else echo absent; fi; }
-
-# Names and contents of everything FlexQ generates under meetings/.
-meetings_sha() {
-    if [ -d "$FQ/meetings" ]; then
-        (cd "$FQ/meetings" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do printf '%s %s\n' "$f" "$(sha <"$f")"; done) | sha
+file_sha() {
+    if [ -L "$1" ]; then echo link
+    elif [ -f "$1" ]; then sha <"$1" || echo error
     else echo absent; fi
 }
 
+# Names and contents of everything FlexQ generates under meetings/. File names go to the hash tool as
+# arguments, so a name with a newline cannot hide a file.
+meetings_sha() {
+    [ -d "$FQ/meetings" ] || { echo absent; return 0; }
+    out=$(cd "$FQ/meetings" && find . -type f -exec $SHA {} + 2>/dev/null) || { echo error; return 0; }
+    printf '%s\n' "$out" | LC_ALL=C sort | sha
+}
+
+state_dir() { printf '%s/flexq-pack-%s' "${TMPDIR:-/tmp}" "$(id -u 2>/dev/null || echo 0)"; }
+
+snapshot() {
+    printf 'brief %s\n' "$(file_sha "$FQ/context/brief.md")"
+    printf 'meetings %s\n' "$(meetings_sha)"
+    printf 'index %s\n' "$(file_sha "$FQ/index.md")"
+    printf 'readme %s\n' "$(file_sha "$FQ/README.md")"
+    printf 'gitignore %s\n' "$(file_sha "$FQ/.gitignore")"
+    printf 'project %s\n' "$(file_sha "$FQ/project.json")"
+}
+
 cmd_begin() {
-    need_project "${1:-.}"
+    task=${1:-}
+    case "$task" in prepare | debrief) ;; *) die "usage: flexq-pack begin prepare|debrief [dir]" ;; esac
+    need_project "${2:-.}"
+    refuse_unsafe
+    dir=$(state_dir)
+    mkdir -p "$dir" && chmod 700 "$dir" || die "cannot create $dir"
+    run=$(printf '%s %s %s' "$FQ" "$$" "$(date +%s)" | sha | cut -c1-12)
     {
-        printf 'brief %s\n' "$(file_sha "$FQ/context/brief.md")"
-        printf 'meetings %s\n' "$(meetings_sha)"
-        printf 'index %s\n' "$(file_sha "$FQ/index.md")"
-        printf 'readme %s\n' "$(file_sha "$FQ/README.md")"
-    } >"$(state_file)" || die "cannot write $(state_file)"
-    echo "OK guard recorded for $ROOT ($FOLDER)"
+        printf 'folder %s\n' "$(printf '%s' "$FQ" | sha)"
+        printf 'task %s\n' "$task"
+        snapshot
+    } >"$dir/$run" || die "cannot write $dir/$run"
+    echo "RUN $run"
+    echo "Project: $ROOT"
+    echo "FlexQ folder: $FOLDER"
 }
 
 ERRORS=0
@@ -79,29 +135,61 @@ err() { ERRORS=$((ERRORS + 1)); printf 'ERROR %s\n' "$*"; }
 warn() { printf 'WARN  %s\n' "$*"; }
 ok() { printf 'OK    %s\n' "$*"; }
 
-# List lines that state a fact (a list item) and do not end with a source in parentheses.
+# Line numbers of the facts file that state something and do not end with a source: every line that is not
+# blank, a heading or inside a code fence must end with parentheses holding at least three characters.
 unsourced_lines() {
     awk '
-        /^```/ { fence = !fence; next }
+        /^[[:space:]]*```/ { fence = !fence; next }
         fence { next }
-        /^[[:space:]]*[-*+][[:space:]]+[^[:space:]]/ {
+        /^[[:space:]]*$/ { next }
+        /^[[:space:]]*#/ { next }
+        {
             line = $0
             sub(/[[:space:].;,]+$/, "", line)
-            if (line !~ /\)$/) printf "%d\n", NR
+            if (line !~ /\)$/) { printf "%d\n", NR; next }
+            # the last parenthesized group, nesting allowed: walk back to its opening parenthesis
+            depth = 0; start = 0
+            for (i = length(line); i > 0; i--) {
+                c = substr(line, i, 1)
+                if (c == ")") depth++
+                else if (c == "(") { depth--; if (depth == 0) { start = i; break } }
+            }
+            inner = start ? substr(line, start + 1, length(line) - start - 1) : ""
+            gsub(/[[:space:]()]/, "", inner)
+            if (length(inner) < 3) printf "%d\n", NR
         }' "$1"
 }
 
-guard() { # name, recorded, current, message
-    [ "$2" = "$3" ] && return 0
-    err "$4"
+changed() { # key, state file, current value -> true when the recorded value differs
+    [ "$(awk -v k="$1" '$1 == k { print $2 }' "$2")" != "$3" ]
 }
 
 cmd_check() {
-    need_project "${1:-.}"
+    run=${1:-}
+    [ -n "$run" ] || die "usage: flexq-pack check <run id>|--files-only [dir]"
+    need_project "${2:-.}"
+    refuse_unsafe
     ctx="$FQ/context"
     facts="$ctx/00-facts.md"
     brief="$ctx/10-project-brief.md"
     session="$ctx/15-session-notes.md"
+    task=prepare
+    state=""
+    if [ "$run" != "--files-only" ]; then
+        case "$run" in *[!0-9a-f]*) die "not a run id: $run" ;; esac
+        state="$(state_dir)/$run"
+        if [ ! -f "$state" ]; then
+            echo "ERROR no record of run $run: run flexq-pack begin first and pass the id it prints"
+            echo "FAILED: 1 problem(s)"
+            exit 1
+        fi
+        if changed folder "$state" "$(printf '%s' "$FQ" | sha)"; then
+            echo "ERROR run $run was recorded for another project"
+            echo "FAILED: 1 problem(s)"
+            exit 1
+        fi
+        task=$(awk '$1 == "task" { print $2 }' "$state")
+    fi
 
     if [ ! -f "$facts" ]; then
         err "$FOLDER/context/00-facts.md is missing: FlexQ has no exact facts to answer from"
@@ -113,54 +201,65 @@ cmd_check() {
         missing=$(unsourced_lines "$facts")
         if [ -n "$missing" ]; then
             count=$(printf '%s\n' "$missing" | wc -l | tr -d ' ')
-            err "00-facts.md has $count fact line(s) without a source in parentheses at the end: lines $(printf '%s\n' "$missing" | head -12 | tr '\n' ' ')"
-        else ok "every fact line in 00-facts.md ends with a source"; fi
+            err "00-facts.md: $count line(s) do not end with a source in parentheses (one fact per line, headings start with #): lines $(printf '%s\n' "$missing" | head -12 | tr '\n' ' ')"
+        else ok "every line in 00-facts.md ends with a source"; fi
+        if grep -q 'Claude Code session' "$facts"; then
+            err "00-facts.md cites a Claude Code session: facts that exist only in a conversation belong in 15-session-notes.md"
+        fi
     fi
 
-    if [ ! -f "$brief" ]; then
-        warn "10-project-brief.md is missing"
-    else
-        size=$(bytes "$brief")
-        [ "$size" -gt "$BRIEF_MAX_BYTES" ] && warn "10-project-brief.md is $size bytes, over the $BRIEF_MAX_BYTES target"
-        grep -qi '^#\{1,6\}[[:space:]]*open questions' "$brief" || warn '10-project-brief.md has no "Open questions" section'
+    if [ "$task" = prepare ]; then
+        if [ ! -f "$brief" ]; then
+            err "10-project-brief.md is missing"
+        else
+            size=$(bytes "$brief")
+            [ "$size" -gt "$BRIEF_MAX_BYTES" ] && err "10-project-brief.md is $size bytes, over the $BRIEF_MAX_BYTES limit"
+            grep -qi '^#\{1,6\}[[:space:]]*open questions' "$brief" || err '10-project-brief.md has no "Open questions" heading'
+        fi
     fi
 
     if [ -f "$session" ]; then
         bad=$(awk '
-            /^[[:space:]]*[-*+][[:space:]]+[^[:space:]]/ {
+            /^[[:space:]]*$/ { next }
+            /^[[:space:]]*#/ { next }
+            {
                 if ($0 !~ /\(Claude Code session, [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9], (said by the user|proposed by the agent)\)[[:space:].]*$/) printf "%d\n", NR
             }' "$session")
         if [ -n "$bad" ]; then
             err "15-session-notes.md: every line must end with (Claude Code session, YYYY-MM-DD, said by the user) or (..., proposed by the agent): lines $(printf '%s\n' "$bad" | head -12 | tr '\n' ' ')"
         else ok "15-session-notes.md lines carry their session source"; fi
     fi
-    if [ -f "$facts" ] && grep -q 'Claude Code session' "$facts"; then
-        err "00-facts.md cites a Claude Code session: facts that exist only in a conversation belong in 15-session-notes.md"
-    fi
 
     # Secrets: FlexQ skips a context file that looks like it holds one, so the whole file would be lost.
     if [ -d "$ctx" ]; then
-        hits=$(grep -rlE -- '-----BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{24,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.' "$ctx" 2>/dev/null | sed "s|^$FQ/||")
-        if [ -n "$hits" ]; then err "possible credential in: $(printf '%s' "$hits" | tr '\n' ' ')"; else ok "no credential patterns in context/"; fi
+        hits=$(cd "$FQ" && grep -rlE -e '-----BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{24,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.' context 2>/dev/null)
+        code=$?
+        if [ "$code" -eq 0 ]; then err "possible credential in: $(printf '%s' "$hits" | tr '\n' ' ')"
+        elif [ "$code" -eq 1 ]; then ok "no credential patterns in context/"
+        else err "could not read every file in context/ to look for credentials"; fi
     fi
 
-    state=$(state_file)
-    if [ -f "$state" ]; then
-        guard brief "$(awk '$1=="brief"{print $2}' "$state")" "$(file_sha "$ctx/brief.md")" \
-            "context/brief.md changed during this run: it belongs to the user, restore it"
-        guard meetings "$(awk '$1=="meetings"{print $2}' "$state")" "$(meetings_sha)" \
-            "files under meetings/ changed during this run: FlexQ generates them, restore them"
-        guard index "$(awk '$1=="index"{print $2}' "$state")" "$(file_sha "$FQ/index.md")" \
-            "index.md changed during this run: FlexQ generates it, restore it"
-        guard readme "$(awk '$1=="readme"{print $2}' "$state")" "$(file_sha "$FQ/README.md")" \
-            "README.md changed during this run: it is FlexQ's own file, restore it"
-        [ "$ERRORS" -eq 0 ] && ok "brief.md, meetings/, index.md and README.md are untouched"
+    if [ -n "$state" ]; then
+        before=$ERRORS
+        changed brief "$state" "$(file_sha "$ctx/brief.md")" && err "PROTECTED context/brief.md is not what it was when this run began"
+        changed meetings "$state" "$(meetings_sha)" && err "PROTECTED meetings/ is not what it was when this run began"
+        changed index "$state" "$(file_sha "$FQ/index.md")" && err "PROTECTED index.md is not what it was when this run began"
+        changed readme "$state" "$(file_sha "$FQ/README.md")" && err "PROTECTED README.md is not what it was when this run began"
+        changed gitignore "$state" "$(file_sha "$FQ/.gitignore")" && err "PROTECTED .gitignore is not what it was when this run began"
+        changed project "$state" "$(file_sha "$FQ/project.json")" && err "PROTECTED project.json is not what it was when this run began"
+        if [ "$ERRORS" -eq "$before" ]; then
+            ok "brief.md, meetings/, index.md, README.md, .gitignore and project.json are as they were"
+        else
+            echo "      A PROTECTED file changes when you edit it, and also when the user or FlexQ does during the run"
+            echo "      (a new goal typed in FlexQ, a call just archived). Undo it only if you made the change."
+            echo "      Otherwise stop and tell the user which file changed."
+        fi
     else
-        warn "no guard recorded (flexq-pack begin was not run): cannot tell whether brief.md or meetings/ were modified"
+        warn "protected files were not checked (--files-only)"
     fi
 
     if [ "$ERRORS" -gt 0 ]; then echo "FAILED: $ERRORS problem(s)"; exit 1; fi
-    echo "PASSED"
+    if [ -n "$state" ]; then echo "PASSED"; else echo "PASSED (files only)"; fi
 }
 
 human_age() { # seconds
@@ -170,16 +269,23 @@ human_age() { # seconds
     else echo "$((s / 86400)) days"; fi
 }
 
-# Meetings FlexQ archived that the meeting notes never mention.
+# Meetings FlexQ archived that the meeting notes never mention. One pass over the notes, whatever the archive size.
 pending_meetings() {
     [ -d "$FQ/meetings" ] || return 0
     notes="$FQ/context/20-meeting-notes.md"
+    [ -f "$notes" ] || notes=/dev/null
     for f in "$FQ"/meetings/flexq-*.json; do
         [ -f "$f" ] || continue
-        case "$f" in *.meta.json) continue ;; esac
-        id=$(basename "$f" .json)
-        if [ ! -f "$notes" ] || ! grep -qF "$id" "$notes"; then printf '%s\n' "$id"; fi
-    done
+        id=${f##*/}
+        id=${id%.json}
+        case "$id" in *.meta) continue ;; esac
+        printf '%s\n' "$id"
+    done | awk -v notes="$notes" -v pat="$MEETING_ID" '
+        BEGIN {
+            while ((getline line < notes) > 0)
+                while (match(line, pat)) { seen[substr(line, RSTART, RLENGTH)] = 1; line = substr(line, RSTART + RLENGTH) }
+        }
+        !($0 in seen)'
 }
 
 # Documents of the project edited after the facts file was written.
@@ -187,7 +293,7 @@ changed_documents() {
     facts="$FQ/context/00-facts.md"
     [ -f "$facts" ] || return 0
     (cd "$ROOT" && find . -maxdepth 4 \
-        \( -name node_modules -o -name .git -o -name "$FOLDER" -o -name dist -o -name build -o -name out -o -name vendor -o -name .venv \) -prune -o \
+        \( -name node_modules -o -name .git -o -name "$FOLDER" -o -name dist -o -name build -o -name out -o -name vendor -o -name .venv -o -name target \) -prune -o \
         -type f \( -name '*.md' -o -name '*.mdx' -o -name '*.rst' -o -name '*.adoc' \) -newer "$facts" -print 2>/dev/null | sed 's|^\./||' | LC_ALL=C sort)
 }
 
@@ -201,10 +307,10 @@ cmd_status() {
     else
         echo "Facts file: none yet. FlexQ answers from the repository documents only."
     fi
-    changed=$(changed_documents)
-    if [ -n "$changed" ]; then
-        echo "Documents changed since the facts file ($(printf '%s\n' "$changed" | wc -l | tr -d ' ')):"
-        printf '%s\n' "$changed" | head -10 | sed 's/^/  /'
+    list=$(changed_documents)
+    if [ -n "$list" ]; then
+        echo "Documents changed since the facts file ($(printf '%s\n' "$list" | wc -l | tr -d ' ')):"
+        printf '%s\n' "$list" | head -10 | sed 's/^/  /'
     elif [ -f "$facts" ]; then echo "Documents changed since the facts file: none"; fi
     pending=$(pending_meetings)
     if [ -n "$pending" ]; then
@@ -213,7 +319,7 @@ cmd_status() {
     else echo "Calls without notes: none"; fi
 }
 
-# One line, and only when there is something to act on. Silent outside a FlexQ project.
+# One line, and only when there is something to act on. Silent outside a FlexQ project and on any doubt.
 cmd_hook() {
     find_project "${1:-.}" || exit 0
     facts="$FQ/context/00-facts.md"
@@ -222,9 +328,10 @@ cmd_hook() {
     [ "$pending" -gt 0 ] && parts="$pending call(s) without notes (/flexq:debrief)"
     if [ -f "$facts" ]; then
         age=$(( $(date +%s) - $(mtime "$facts") ))
-        changed=$(changed_documents | wc -l | tr -d ' ')
-        if [ "$changed" -gt 0 ] && [ "$age" -gt "$STALE_AFTER_SECONDS" ]; then
-            parts="${parts:+$parts; }call context written $(human_age "$age") ago, $changed document(s) changed since (/flexq:prepare)"
+        # The documents are walked only when the facts are old enough for the line to appear at all.
+        if [ "$age" -gt "$STALE_AFTER_SECONDS" ]; then
+            count=$(changed_documents | wc -l | tr -d ' ')
+            [ "$count" -gt 0 ] && parts="${parts:+$parts; }call context written $(human_age "$age") ago, $count document(s) changed since (/flexq:prepare)"
         fi
     fi
     [ -n "$parts" ] && echo "FlexQ: $parts."
@@ -233,9 +340,9 @@ cmd_hook() {
 
 case "${1:-}" in
     find) find_project "${2:-.}" || exit 3; printf '%s\t%s\n' "$ROOT" "$FOLDER" ;;
-    begin) cmd_begin "${2:-.}" ;;
-    check) cmd_check "${2:-.}" ;;
+    begin) cmd_begin "${2:-}" "${3:-.}" ;;
+    check) cmd_check "${2:-}" "${3:-.}" ;;
     status) cmd_status "${2:-.}" ;;
     hook) cmd_hook "${2:-.}" ;;
-    *) die "usage: flexq-pack find|begin|check|status|hook [dir]" ;;
+    *) die "usage: flexq-pack find|begin|check|status|hook ..." ;;
 esac
