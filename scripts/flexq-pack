@@ -243,11 +243,12 @@ CREDENTIALS='-----BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9
 # names only.
 scan_credentials() {
     [ -d "$FQ/context" ] || return 0
-    hits=$(cd "$FQ" && grep -rlE --exclude=brief.md -e "$CREDENTIALS" context 2>/dev/null)
-    code=$?
-    if [ "$code" -eq 0 ]; then err "possible credential in: $(printf '%s' "$hits" | tr '\n' ' ')"
-    elif [ "$code" -eq 1 ]; then ok "no credential patterns in what this run wrote"
-    else err "could not read every file this run wrote to look for credentials"; fi
+    # Only the user's own context/brief.md is left out, not a file of that name deeper down.
+    out=$(cd "$FQ" && find context -type f ! -path context/brief.md -exec grep -lE -e "$CREDENTIALS" {} + 2>&1)
+    hits=$(printf '%s\n' "$out" | grep '^context/')
+    if [ -n "$hits" ]; then err "possible credential in: $(printf '%s' "$hits" | tr '\n' ' ')"
+    elif [ -n "$out" ]; then err "could not read every file this run wrote to look for credentials"
+    else ok "no credential patterns in what this run wrote"; fi
 }
 
 ERRORS=0

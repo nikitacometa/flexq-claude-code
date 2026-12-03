@@ -207,6 +207,8 @@ fresh; rm "$P/.flexq/project.json"
 expect "check: project.json deleted during the run is a protected change, not a missing project" 1 "PROTECTED FlexQ's own files.*project.json" "$PACK" check "$RUN"
 bare; echo "They pasted $PEM in chat" >>"$P/.flexq/context/brief.md"; RUN=$("$PACK" begin prepare "$P" | awk '$1 == "RUN" { print $2 }'); pack
 expect "check: the user's own brief is not scanned for credentials" 0 "^PASSED$" "$PACK" check "$RUN"
+bare; RUN=$("$PACK" begin prepare "$P" | awk '$1 == "RUN" { print $2 }'); pack; mkdir -p "$P/.flexq/context/extra"; echo "$PEM" >"$P/.flexq/context/extra/brief.md"
+expect "check: a file named brief.md deeper in context is still scanned" 1 "possible credential in: context/extra/brief.md" "$PACK" check "$RUN"
 bare; chmod 000 "$P/.flexq/context/brief.md"
 if [ "$(id -u)" -ne 0 ]; then expect "begin: an unreadable brief stops the run" 2 "cannot read every file" "$PACK" begin prepare "$P"; fi
 chmod 644 "$P/.flexq/context/brief.md"
