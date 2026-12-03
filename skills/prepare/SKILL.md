@@ -26,7 +26,8 @@ Run:
 - Exit code 4: the folder is not safe to use. Give the user what it printed and stop.
 - Any other exit code that is not 0, or no `RUN <id>` line: give the user what it printed and stop. Write nothing.
 - Exit code 0: it prints `RUN <id>`, the project root and the name of the FlexQ folder (usually `.flexq`).
-  Keep the id for step 5, and use that folder name wherever these instructions say `.flexq`.
+  Keep the id for step 5, and use that folder name wherever these instructions say `.flexq`. A `WARN` line
+  here or in step 5 says what could not be compared and why: repeat that reason in your report.
 
 ## 2. Read the contract
 

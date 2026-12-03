@@ -48,7 +48,12 @@ Before the agent reports, it runs a check (`scripts/flexq-pack`): the facts file
 it ends with a source, nothing that looks like a credential was written, a debrief has notes with turn
 citations for its call, and your brief and everything FlexQ keeps in the folder are byte-for-byte what they
 were when the run began. A prepare also has to leave the rest of your repository as Git saw it at the start
-(working tree, index and commits); a debrief may change it only after you approve the diff. If one of them changed and the agent
+(working tree, index and commits). A debrief saves its proposed changes as a diff, checks that diff before
+you see it (Git can read it, no credential in it, nothing outside the folder touched yet) and keeps it as
+shown. What is applied after you approve is yours to review: the check does not compare it.
+
+Where Git refuses to read the repository (some sandboxes), the plugin still works and says so: files outside
+the FlexQ folder are then not compared, and it cannot tell whether the folder itself is tracked. If one of them changed and the agent
 did not change it (you typed a new goal in FlexQ meanwhile), it tells you instead of undoing your edit.
 
 The plugin refuses a `.flexq` folder that is committed to the repository: FlexQ never tracks its folder, so one
