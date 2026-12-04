@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/scripts/session-start",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/flexq-pack\" session-start",
             "timeout": 10
           }
         ]

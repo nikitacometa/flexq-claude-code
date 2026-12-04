@@ -56,22 +56,44 @@ shown. What is applied after you approve is yours to review: the check does not 
 Where Git refuses to read the repository (some sandboxes), the plugin still works and says so: files outside
 the FlexQ folder are then not compared, and it cannot tell whether the folder itself is tracked.
 
+When a protected file changed and the agent did not change it (you typed a new goal in FlexQ meanwhile), it
+tells you instead of undoing your edit.
+
 Known limits of the check: sources and turn citations are checked for form, not for meaning; two debriefs of
 the same call running at once can overwrite each other's proposal; a change of only the executable bit of an
-untracked file is not seen. If one of them changed and the agent
-did not change it (you typed a new goal in FlexQ meanwhile), it tells you instead of undoing your edit.
+untracked file is not seen.
 
 The plugin refuses a `.flexq` folder that is committed to the repository: FlexQ never tracks its folder, so one
 that arrives with a clone is not FlexQ's and its instructions are not followed.
 
 Documents in the repository are changed only in a debrief, and only the parts you approve.
 
+## What it runs on your computer
+
+Everything the plugin runs is in this repository, as plain text:
+
+- **Three skills** (`skills/prepare`, `skills/debrief`, `skills/status`): instructions for Claude. They run
+  when you call them or ask for what they do.
+- **One shell script** (`scripts/flexq-pack`, POSIX `sh` and `awk`): the check described above. The skills
+  call it with Bash. It reads file names, sizes and hashes in your project, asks `git` for the state of the
+  working tree, and keeps a small record of each run in your temporary folder. It writes nothing in your
+  project and opens no network connection.
+- **One hook** (`hooks/hooks.json`, `SessionStart`): runs `scripts/flexq-pack session-start`, which prints at
+  most one line when a call has no notes or the facts are out of date. Outside a FlexQ project it prints
+  nothing. Turn it off with the `session_status` option.
+
+No MCP server, no background process, no package install, no telemetry.
+
 ## Privacy
 
-The plugin sends nothing anywhere. Your documents and transcripts are read by your own Claude Code session,
-under your own account and settings.
+The plugin sends nothing anywhere and stores nothing outside your project and your temporary folder. Your
+documents and call transcripts are read by your own Claude Code session, under your own account and settings.
+The transcripts are files that the FlexQ desktop app saved in your project's `.flexq/meetings/` folder.
 
 ## Requirements
+
+The [FlexQ](https://flexq.app) desktop app, with a project folder chosen in **Work meeting**: the plugin works
+on the `.flexq/` folder that the app creates, and does nothing in a project without one.
 
 macOS or Linux with a POSIX shell. On Windows the skills work in Git Bash; the session start line needs it too.
 

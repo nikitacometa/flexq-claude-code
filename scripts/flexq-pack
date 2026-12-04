@@ -15,6 +15,8 @@
 #   flexq-pack check  --files-only [dir]      the files alone, without the record of a run
 #   flexq-pack status [dir]                   age of the context files, calls without notes, documents changed
 #   flexq-pack hook   [dir]                   one line for a session start, or nothing
+#   flexq-pack session-start                  the SessionStart hook itself: the same line for the session's project,
+#                                             with a note for Claude; nothing when the user switched it off
 #
 # POSIX sh and awk only: no node, no python.
 # Exit codes: 0 ok, 1 contract violations, 2 usage or internal error, 3 no project, 4 a project that is unsafe.
@@ -700,6 +702,17 @@ cmd_hook() {
     exit 0
 }
 
+# What Claude Code runs at session start (hooks/hooks.json). Prints at most one line, which Claude Code adds to
+# the session as context. Never fails the session: any problem ends in silence.
+cmd_session_start() {
+    case "${CLAUDE_PLUGIN_OPTION_SESSION_STATUS:-true}" in
+        false | False | FALSE | 0 | no | off) exit 0 ;;
+    esac
+    line=$(cmd_hook "${CLAUDE_PROJECT_DIR:-$PWD}" 2>/dev/null) || exit 0
+    [ -n "$line" ] && printf '%s Mention this to the user once, in one short sentence, when it fits; do not act on it unasked.\n' "$line"
+    exit 0
+}
+
 case "${1:-}" in
     find) find_project "${2:-.}" || exit 3; printf '%s\t%s\n' "$ROOT" "$FOLDER" ;;
     begin) cmd_begin "${2:-}" "${3:-.}" ;;
@@ -707,5 +720,6 @@ case "${1:-}" in
     untouched) cmd_untouched "${2:-}" "${3:-}" "${4:-}" ;;
     status) cmd_status "${2:-.}" ;;
     hook) cmd_hook "${2:-.}" ;;
-    *) die "usage: flexq-pack find|begin|check|untouched|status|hook ..." ;;
+    session-start) cmd_session_start ;;
+    *) die "usage: flexq-pack find|begin|check|untouched|status|hook|session-start ..." ;;
 esac

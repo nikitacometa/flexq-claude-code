@@ -4,6 +4,8 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(dirname "$HERE")
 PACK="$REPO/scripts/flexq-pack"
+# A made-up token, assembled here so that no scanner takes this file for one that holds a credential.
+TOKEN="ghp"; TOKEN="${TOKEN}_0123456789abcdefghijklmnopqrstuvwxyz"
 FIXTURE="$REPO/evals/fixture/project"
 PASS=0; FAIL=0; N=0
 WORK=$(mktemp -d) && [ -n "$WORK" ] && [ -d "$WORK" ] || { echo "cannot create a temp directory" >&2; exit 2; }
@@ -99,9 +101,9 @@ fresh; printf '%s\n' '{"facts":["EU launch 2027-01-19"]}' >"$P/.flexq/context/00
 expect "check: a JSON blob is not a facts file" 1 "do not end with a source" "$PACK" check "$RUN"
 fresh; printf '```\n- not a fact, a code sample\n```\n' >>"$P/.flexq/context/00-facts.md"
 expect "check: lines inside a code fence are not facts" 0 "^PASSED$" "$PACK" check "$RUN"
-fresh; echo "- Deploy key: ghp_0123456789abcdefghijklmnopqrstuvwxyz (ops notes)" >>"$P/.flexq/context/00-facts.md"
+fresh; echo "- Deploy key: $TOKEN (ops notes)" >>"$P/.flexq/context/00-facts.md"
 expect "check: a credential in the facts" 1 "possible credential in: context/00-facts.md" "$PACK" check "$RUN"
-fresh "alpha|beta & co"; echo "- Deploy key: ghp_0123456789abcdefghijklmnopqrstuvwxyz (ops notes)" >>"$P/.flexq/context/00-facts.md"
+fresh "alpha|beta & co"; echo "- Deploy key: $TOKEN (ops notes)" >>"$P/.flexq/context/00-facts.md"
 expect "check: a credential is found under a path with | and spaces" 1 "possible credential in: context/00-facts.md" "$PACK" check "$RUN"
 
 # --- the brief
@@ -250,7 +252,7 @@ if command -v git >/dev/null 2>&1; then
     expect "untouched: a diff whose hunk does not add up" 1 "is missing or is not a unified diff" "$PACK" untouched "$RUN" "$MID" proposal
     start_debrief; propose; "$PACK" untouched "$RUN" "$MID" proposal >/dev/null; echo "+ one more line" >>"$P/.flexq/proposals/$MID.diff"; "$PACK" untouched "$RUN" "$MID" proposal >/dev/null 2>&1
     expect "check: running untouched again does not replace the proposal that was shown" 1 "PROTECTED proposals/$MID.diff is not what it was" "$PACK" check "$RUN" "$MID"
-    start_debrief; mkdir -p "$P/.flexq/proposals"; echo "token ghp_0123456789abcdefghijklmnopqrstuvwxyz" >"$P/.flexq/proposals/$OLD.diff"; "$PACK" untouched "$RUN" "$MID" none >/dev/null
+    start_debrief; mkdir -p "$P/.flexq/proposals"; echo "token $TOKEN" >"$P/.flexq/proposals/$OLD.diff"; "$PACK" untouched "$RUN" "$MID" none >/dev/null
     expect "check: an old proposal of another call is not this run's to answer for" 0 "^PASSED$" "$PACK" check "$RUN" "$MID"
     start_debrief; "$PACK" untouched "$RUN" "$MID" none >/dev/null; mkdir -p "$P/.flexq/proposals"; (cd "$P" && echo x >>docs/status.md && git diff -- docs/status.md >".flexq/proposals/$MID.diff" && git checkout -q -- docs/status.md)
     expect "check: a proposal saved after untouched was never shown" 1 "PROTECTED proposals/$MID.diff is not what it was" "$PACK" check "$RUN" "$MID"
@@ -285,7 +287,7 @@ if command -v git >/dev/null 2>&1; then
     start_debrief; propose; "$PACK" untouched "$RUN" "$MID" proposal >/dev/null; (cd "$P" && git apply ".flexq/proposals/$MID.diff"); chmod 000 "$P/.git/index"
     if [ "$(id -u)" -ne 0 ]; then expect "check: Git lost after approval is still an error" 1 "could read this project when the run began and cannot now" "$PACK" check "$RUN" "$MID" applied; fi
     chmod 644 "$P/.git/index"
-    start_debrief; propose; echo "+token: ghp_0123456789abcdefghijklmnopqrstuvwxyz" >>"$P/.flexq/proposals/$MID.diff"
+    start_debrief; propose; echo "+token: $TOKEN" >>"$P/.flexq/proposals/$MID.diff"
     expect "untouched: a credential in the proposal stops it before it is shown" 1 "possible credential in: proposals/$MID.diff" "$PACK" untouched "$RUN" "$MID" proposal
     repo; chmod 000 "$P/.git/config"
     if [ "$(id -u)" -ne 0 ]; then
@@ -368,6 +370,9 @@ expect "check: a conversation-only fact in the facts file" 1 "00-facts.md: a fac
 
 # --- status and the session start line
 fresh; expect "status: lists the call without notes" 0 "Calls without notes \(1\)" "$PACK" status "$P"
+fresh; expect "session-start: the line with a note for Claude" 0 "^FlexQ: 1 call\(s\) without notes \(/flexq:debrief\)\. Mention this to the user once" env CLAUDE_PROJECT_DIR="$P" "$PACK" session-start
+expect "session-start: nothing when the user switched it off" 0 EMPTY env CLAUDE_PROJECT_DIR="$P" CLAUDE_PLUGIN_OPTION_SESSION_STATUS=false "$PACK" session-start
+expect "session-start: silent outside a project" 0 EMPTY env CLAUDE_PROJECT_DIR="$WORK/empty" "$PACK" session-start
 fresh; expect "hook: one line about the call without notes" 0 "^FlexQ: 1 call\(s\) without notes \(/flexq:debrief\)\.$" "$PACK" hook "$P"
 fresh; printf '## flexq-2026-12-01_150000-ab12cd: decisions\n\nNone.\n' >"$P/.flexq/context/20-meeting-notes.md"
 expect "hook: silent when notes cover every call and the facts are fresh" 0 EMPTY "$PACK" hook "$P"
